@@ -1,0 +1,222 @@
+/// Shared protocol and persistence types for Hemera 0.1.
+namespace hemera
+
+/// Actor manifest. All fields have defaults so a partial JSON file decodes.
+@derive(std.Json)
+pub struct Manifest {
+    pub schema: u64 = 1,
+    pub name: str = "",
+    pub adapter: str = "builtin:notes",
+    pub command: str = "",
+    pub fidelity_require: str = "workspace",
+    pub fidelity_prefer: str = "workspace",
+    pub fallback: str = "workspace",
+    pub on_degrade: str = "notify",
+    pub idle_timeout_s: u64 = 0,
+    pub memory_mb: u64 = 256,
+    pub pids_max: u64 = 64,
+    pub workspace: bool = true,
+}
+
+/// A durable event in an actor's mailbox.
+@derive(std.Json, std.Show, std.Eq)
+pub struct ActorEvent {
+    pub id: u64 = 0,
+    pub seq: u64 = 0,
+    pub kind: str = "",
+    pub payload: str = "",
+    pub created_ns: u64 = 0,
+}
+
+/// Everything durably known about an actor. Written atomically as meta.json.
+@derive(std.Json)
+pub struct ActorMeta {
+    pub schema: u64 = 1,
+    pub id: str = "",
+    pub name: str = "",
+    pub adapter: str = "",
+    pub command: str = "",
+    pub fidelity_require: str = "logical",
+    pub fidelity_prefer: str = "logical",
+    pub fallback: str = "",
+    pub on_degrade: str = "notify",
+    pub idle_timeout_s: u64 = 0,
+    pub memory_mb: u64 = 256,
+    pub pids_max: u64 = 64,
+    pub workspace: bool = true,
+    pub status: str = "CREATED",
+    pub generation: u64 = 0,
+    pub next_seq: u64 = 1,
+    pub last_processed_seq: u64 = 0,
+    pub state: str = "",
+    pub state_blob: str = "",
+    pub state_version: u64 = 1,
+    pub degraded_count: u64 = 0,
+    pub last_error: str = "",
+    pub created_ns: u64 = 0,
+    pub updated_ns: u64 = 0,
+    pub last_checkpoint_us: u64 = 0,
+    pub last_wake_us: u64 = 0,
+    pub events_processed: u64 = 0,
+    pub wake_count: u64 = 0,
+    pub suspended_count: u64 = 0,
+    pub state_bytes: u64 = 0,
+    pub workspace_bytes: u64 = 0,
+    pub last_reply: str = "",
+    pub next_outbox_id: u64 = 1,
+    pub commit_seq: u64 = 0,
+}
+
+/// A durable outbox effect emitted by an actor event (at-least-once).
+@derive(std.Json, std.Show)
+pub struct OutboxEntry {
+    pub id: u64 = 0,
+    pub event_seq: u64 = 0,
+    pub payload: str = "",
+    pub created_ns: u64 = 0,
+}
+
+/// A dead-lettered event moved out of the pending mailbox after repeated failure.
+@derive(std.Json, std.Show)
+pub struct DeadLetter {
+    pub seq: u64 = 0,
+    pub kind: str = "",
+    pub payload: str = "",
+    pub error: str = "",
+    pub failed_ns: u64 = 0,
+}
+
+/// A durable actor timer; becomes an event when due (fired by `actors.tick`).
+@derive(std.Json, std.Show)
+pub struct Timer {
+    pub id: u64 = 0,
+    pub due_ns: u64 = 0,
+    pub kind: str = "timer",
+    pub payload: str = "",
+}
+
+@derive(std.Json)
+pub struct TimerSpec {
+    pub delay_ms: u64 = 0,
+    pub due_ns: u64 = 0,
+    pub kind: str = "timer",
+    pub payload: str = "",
+}
+
+/// Flat RPC request: every field present on the wire (defaults keep decode total).
+@derive(std.Json)
+pub struct RpcRequest {
+    pub id: u64 = 0,
+    pub method: str = "",
+    pub name: str = "",
+    pub manifest: str = "",
+    pub kind: str = "",
+    pub payload: str = "",
+    pub flag: str = "",
+    pub token: str = "",
+    pub auth: str = "",
+    pub replica: str = "",
+}
+
+/// OIDC-style bearer validation config (<root>/auth.oidc.json): EdDSA (Ed25519)
+/// JWT, issuer/audience match and exp check. public_key_hex is 32-byte Ed25519 key.
+@derive(std.Json)
+pub struct OidcConfig {
+    pub iss: str = "",
+    pub aud: str = "",
+    pub public_key_hex: str = "",
+    pub jwks_uri: str = "",
+}
+
+@derive(std.Json)
+pub struct Jwk {
+    pub kty: str = "",
+    pub alg: str = "",
+    pub kid: str = "",
+    pub use_: str = "",
+    pub n: str = "",
+    pub e: str = "",
+}
+
+@derive(std.Json)
+pub struct Jwks {
+    pub keys: Vec<Jwk> = [],
+}
+
+@derive(std.Json)
+pub struct JwtHeader {
+    pub alg: str = "",
+    pub typ: str = "",
+    pub kid: str = "",
+}
+
+@derive(std.Json)
+pub struct OidcClaims {
+    pub iss: str = "",
+    pub aud: str = "",
+    pub exp: u64 = 0,
+    pub sub: str = "",
+}
+
+/// Flat RPC response. `result` is a JSON string or human-readable text.
+@derive(std.Json)
+pub struct RpcResponse {
+    pub id: u64 = 0,
+    pub ok: bool = false,
+    pub error: str = "",
+    pub message: str = "",
+    pub result: str = "",
+}
+
+/// Public view of an actor, used by `inspect` and `list --json`.
+@derive(std.Json, std.Show)
+pub struct ActorView {
+    pub name: str = "",
+    pub id: str = "",
+    pub adapter: str = "",
+    pub status: str = "",
+    pub generation: u64 = 0,
+    pub pending_events: u64 = 0,
+    pub events_processed: u64 = 0,
+    pub wake_count: u64 = 0,
+    pub fidelity_required: str = "",
+    pub fidelity_actual: str = "",
+    pub degraded_count: u64 = 0,
+    pub last_error: str = "",
+    pub last_reply: str = "",
+    pub state_bytes: u64 = 0,
+    pub workspace: bool = false,
+    pub idle_timeout_s: u64 = 0,
+    pub last_checkpoint_us: u64 = 0,
+    pub last_wake_us: u64 = 0,
+    pub created_ns: u64 = 0,
+    pub updated_ns: u64 = 0,
+}
+
+/// Aggregated node metrics (used for `metrics --json`).
+@derive(std.Json, std.Show)
+pub struct MetricsCounts {
+    pub actors: u64 = 0,
+    pub suspended: u64 = 0,
+    pub failed: u64 = 0,
+    pub events_processed: u64 = 0,
+    pub checkpoints: u64 = 0,
+    pub degraded_resumes: u64 = 0,
+    pub state_bytes: u64 = 0,
+    pub idle_compute_millis: u64 = 0,
+}
+
+/// Result of one actor execution / resume.
+@derive(std.Json, std.Show)
+pub struct RunResult {
+    pub name: str = "",
+    pub processed: u64 = 0,
+    pub generation: u64 = 0,
+    pub status: str = "",
+    pub wake_us: u64 = 0,
+    pub checkpoint_us: u64 = 0,
+    pub processed_bytes: u64 = 0,
+    pub error: str = "",
+    pub reply: str = "",
+}
+

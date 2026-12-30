@@ -1,0 +1,81 @@
+{
+  "label": "windows",
+  "timestamp_utc": "2026-12-30T17:53:59Z",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "system": "Windows",
+    "machine": "AMD64",
+    "python": "3.14.3",
+    "cpu_count": 14
+  },
+  "binary_bytes": 1063936,
+  "hemera_version": "hemera 0.1.0 (prototype; Blood 0.0.27)",
+  "cli_startup_us": {
+    "n": 20,
+    "min": 5506.50000013411,
+    "p50": 5970.399999059737,
+    "p95": 7621.22000064701,
+    "max": 9932.000000029802,
+    "mean": 6271.110000181943
+  },
+  "create": {
+    "count": 300,
+    "total_ms": 4383.795700000599,
+    "avg_ms_per_actor": 14.61265233333533,
+    "actors_per_sec": 68.43384603893813
+  },
+  "daemon_rss_kb_after_create": 5652,
+  "notes_batch": {
+    "events": 200,
+    "send_ms": 3335.0773999989033,
+    "send_per_sec": 59.96862321698014,
+    "processed": 200,
+    "run_wall_ms": 19.75740000233054,
+    "wake_us": 40,
+    "checkpoint_us": 3036,
+    "run_events_per_sec_wall": 10122.789434662882,
+    "second_run_wake_us": 50,
+    "second_run_checkpoint_us": 1596
+  },
+  "rounds": {
+    "rounds": 20,
+    "events_per_round": 5,
+    "wake_us": {
+      "n": 20,
+      "min": 15,
+      "p50": 25.5,
+      "p95": 42.05,
+      "max": 43,
+      "mean": 27.55
+    },
+    "checkpoint_us": {
+      "n": 20,
+      "min": 1379,
+      "p50": 1537.5,
+      "p95": 2563.6000000000004,
+      "max": 3050,
+      "mean": 1725.1
+    }
+  },
+  "python_adapter": {
+    "invocations": 10,
+    "wake_us": {
+      "n": 10,
+      "min": 83578,
+      "p50": 92445.0,
+      "p95": 111729.24999999999,
+      "max": 117694,
+      "mean": 94212.3
+    },
+    "checkpoint_us": {
+      "n": 10,
+      "min": 1751,
+      "p50": 2863.5,
+      "p95": 3393.6499999999996,
+      "max": 3476,
+      "mean": 2803.4
+    }
+  },
+  "daemon_rss_kb_final": 6352,
+  "total_wall_ms": null
+}

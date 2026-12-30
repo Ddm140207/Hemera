@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "name": "notes",
+  "adapter": "builtin:notes",
+  "command": "",
+  "fidelity_require": "workspace",
+  "fidelity_prefer": "workspace",
+  "fallback": "workspace",
+  "on_degrade": "notify",
+  "idle_timeout_s": 0,
+  "memory_mb": 256,
+  "pids_max": 64,
+  "workspace": true
+}

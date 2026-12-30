@@ -1,0 +1,387 @@
+/// Command line interface and the built-in actor adapter process.
+namespace hemera
+
+@derive(std.Json)
+struct AdapterIn {
+    t: str = "",
+    state: str = "",
+    event: Option<AdapterEvent> = .None,
+}
+
+@derive(std.Json)
+struct AdapterOut {
+    t: str = "",
+    event_id: u64 = 0,
+    reply: str = "",
+    state: str = "",
+    state_version: u64 = 1,
+    name: str = "",
+    error: str = "",
+}
+
+fn out_line(o: AdapterOut) needs { std.sys.Stdio } {
+    let text = "${std.json.encode(o)}\n"
+    let _ = try { std.sys.Stdio.write_out(text)?; false } catch { _ => true }
+}
+
+/// Built-in adapter process (`hemera __adapter notes|counter|echo`), AAP v1 over stdio.
+fn adapter_serve(kind: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc } {
+    let adapter = "builtin:$kind"
+    let state = ""
+    out_line(AdapterOut { t: "ready".clone(), name: adapter.clone(), state_version: 1u64 })
+    let acc: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+        let n = try { std.sys.Stdio.read_in(mut chunk)? } catch { _ => 0u64 }
+        if n == 0u64 { break }
+        let v = chunk.view_of()
+        for i in 0..v.len() {
+            let b = v[i]
+            if b == '\n' {
+                let line = try { acc.to_str()? } catch { _ => "" }
+                acc.clear()
+                if line.trim().len() == 0u64 { continue }
+                let msg = try { std.json.decode<AdapterIn>(line)? } catch { std.json.Bad { .. } => {
+                    out_line(AdapterOut { t: "error".clone(), error: "malformed message".clone() })
+                    continue
+                } }
+                if msg.t == "restore" {
+                    state = msg.state.clone()
+                    out_line(AdapterOut { t: "restored".clone(), state_version: 1u64 })
+                    continue
+                }
+                if msg.t == "deliver" {
+                    let ev: AdapterEvent = msg.event ?? AdapterEvent {}
+                    let eid = ev.event_id
+                    let r = handle(adapter, state, ev.kind, ev.payload)
+                    state = r.state.clone()
+                    if r.file_name.len() > 0u64 {
+                        let _ = try { std.sys.Fs.write_atomic(r.file_name, r.file_content)? } catch { _ => () }
+                    }
+                    out_line(AdapterOut { t: "ack".clone(), event_id: eid, reply: r.reply.clone(), state: state.clone(), state_version: 1u64 })
+                    continue
+                }
+                if msg.t == "quiesce" {
+                    out_line(AdapterOut { t: "checkpoint".clone(), state: state.clone(), state_version: 1u64 })
+                    continue
+                }
+                if msg.t == "shutdown" {
+                    break
+                }
+                out_line(AdapterOut { t: "error".clone(), error: "unknown message type".clone() })
+                continue
+            }
+            acc.push_byte(b)
+        }
+    }
+    0u8
+}
+fn flag_value(rest: Vec<str>, name: str, fallback: str) -> str {
+    let n = rest.len()
+    for i in 0..n {
+        if rest[i] == name && i + 1u64 < n {
+            return rest[i + 1u64].clone()
+        }
+    }
+    fallback.clone()
+}
+
+fn has_flag(rest: Vec<str>, name: str) -> bool {
+    for i in 0..rest.len() {
+        if rest[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+fn parse_u64_arg(rest: Vec<str>, name: str, fallback: u64) -> u64 {
+    let s = flag_value(rest, name, "")
+    if s.len() == 0u64 { return fallback }
+    std.num.parse_u64(s) ?? fallback
+}
+
+fn strip_root_and_json(args: Vec<str>) -> (str, bool, Vec<str>) {
+    let root: str = ""
+    let json = false
+    let rest: Vec<str> = Vec.new<str>()
+    let n = args.len()
+    let i: u64 = 0u64
+    while i < n {
+        let a = args[i]
+        if a == "--root" && i + 1u64 < n {
+            root = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--json" {
+            json = true
+            i += 1u64
+            continue
+        }
+        rest.push(a.clone())
+        i += 1u64
+    }
+    (root, json, rest)
+}
+
+fn print_response(resp: RpcResponse) -> u8 needs { std.sys.Stdio } {
+    if !resp.ok {
+        std.sys.Stdio.eprintln("error [${resp.error}]: ${resp.message}")
+        return 1u8
+    }
+    let text = "${resp.result}\n"
+    let bad = try { std.sys.Stdio.write_out(text)?; false } catch { _ => true }
+    if bad { return 1u8 }
+    0u8
+}
+
+fn call_and_print(root: str, req: RpcRequest) -> u8 needs { std.sys.Stdio, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Fs, std.sys.Env } {
+    let resp = client_call(root, req) catch { e => {
+        std.sys.Stdio.eprintln("error: ${e.message}")
+        return 1u8
+    } }
+    print_response(resp)
+}
+
+fn build_manifest_text(rest: Vec<str>, name: str) -> str needs { std.sys.Fs } fails { CliError } {
+    let file = flag_value(rest, "-f", flag_value(rest, "--file", ""))
+    if file.len() > 0u64 {
+        let text = try { std.sys.Fs.read_text(file)? } catch { _ => fail CliError { message: "cannot read manifest file $file" } }
+        return text
+    }
+    let adapter = flag_value(rest, "--adapter", "builtin:notes")
+    let command = flag_value(rest, "--command", "")
+    let req_f = flag_value(rest, "--fidelity", "workspace")
+    let prefer = flag_value(rest, "--prefer", req_f)
+    let fallback = flag_value(rest, "--fallback", req_f)
+    let on_degrade = flag_value(rest, "--on-degrade", "notify")
+    let idle = parse_u64_arg(rest, "--idle-timeout-secs", 0u64)
+    let mem = parse_u64_arg(rest, "--memory-mb", 256u64)
+    let pids = parse_u64_arg(rest, "--pids-max", 64u64)
+    let m = Manifest {
+        schema: 1u64, name: name.clone(), adapter: adapter, command: command,
+        fidelity_require: req_f.clone(), fidelity_prefer: prefer, fallback: fallback,
+        on_degrade: on_degrade, idle_timeout_s: idle, memory_mb: mem, pids_max: pids, workspace: true,
+    }
+    std.json.encode(m)
+}
+
+fn usage() -> str {
+    "hemera 0.1.0 — persistent actor kernel (single node)\n\nUSAGE\n  hemera [--root DIR] <command> [args]\n\nCOMMANDS\n  init [--dev]                       initialise a data root\n  daemon [--allow-trusted]           run hemerad in the foreground\n  actor create <name> [-f file.json | --adapter A --command C ...]\n  actor list                         list actors\n  actor inspect <name>               show actor state and fidelity\n  actor run <name>                   process pending events, then suspend\n  run-all                            run pending events for all actors in one daemon call\n  actors create-batch <prefix> --count N [--adapter A]   batch-create builtin actors in one RPC\n  actors send-batch <file>           enqueue lines actor<TAB>kind<TAB>payload in one RPC\n  actor resume <name>                restore and process pending events\n  actor suspend <name>               mark the actor suspended (idempotent)\n  actor send <name> --kind K [--payload JSON]\n  actor send-batch <name> --file FILE   bulk enqueue lines: kind<TAB>payload\n  actor delete <name>                delete actor and its workspace\n  workers list                       list active worker cells\n  metrics                            Prometheus metrics text\n  doctor                             environment checks\n  version                            print version\n\nGLOBAL FLAGS\n  --root DIR    data directory (default $$HEMERA_HOME or ~/.hemera)\n  --json        machine-readable output where supported\n"
+}
+
+pub fn cli_main(root_explicit: str, want_json: bool, rest: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, std.sys.Net, std.sys.ProcSys } {
+    let root = resolve_root(root_explicit)
+    if rest.len() == 0u64 {
+        std.sys.Stdio.write_out(usage()) ?? ()
+        return 2u8
+    }
+    let cmd = rest[0]
+    let jf = if want_json { "json".clone() } else { "".clone() }
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        let _ = try { std.sys.Stdio.write_out("hemera 0.1.0 (prototype; Blood 0.0.27)\n")?; false } catch { _ => true }
+        return 0u8
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        let _ = try { std.sys.Stdio.write_out(usage())?; false } catch { _ => true }
+        return 0u8
+    }
+    if cmd == "__adapter" {
+        let kind = if rest.len() > 1u64 { rest[1].clone() } else { "notes".clone() }
+        return adapter_serve(kind)
+    }
+    if cmd == "init" {
+        try { store_ensure_root(root)? } catch { _ => { std.sys.Stdio.eprintln("error: cannot create data root $root"); return 1u8 } }
+        let marker = std.path.join(root, "meta")
+        let _ = try { std.sys.Fs.write_atomic(std.path.join(marker, "node.json"), "{\"schema\":1,\"version\":\"0.1.0\"}")?; false } catch { _ => false }
+        let text = "initialised Hemera data root at $root\nnext: hemera daemon --root $root &\n      hemera actor create notes --root $root\n"
+        let _ = try { std.sys.Stdio.write_out(text)?; false } catch { _ => true }
+        return 0u8
+    }
+    if cmd == "daemon" {
+        let allow_trusted = has_flag(rest, "--allow-trusted")
+        return daemon_main(root, allow_trusted)
+    }
+    if cmd == "actor" {
+        let sub = if rest.len() > 1u64 { rest[1].clone() } else { "".clone() }
+        let name: str = ""
+        if rest.len() > 2u64 {
+            let cand = rest[2]
+            if cand.len() > 0u64 && cand.byte(0u64) != '-' {
+                name = cand.clone()
+            }
+        }
+        if sub == "create" {
+            if name.len() == 0u64 {
+                std.sys.Stdio.eprintln("error: usage: hemera actor create <name> [flags]")
+                return 2u8
+            }
+            let manifest = build_manifest_text(rest, name) catch { e => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1u8 } }
+            let flag = if has_flag(rest, "--inproc") { "inproc".clone() } else if want_json { "json".clone() } else { "".clone() }
+            let req = rpc_request(1u64, "actor.create", name, manifest, "", "", flag)
+            return call_and_print(root, req)
+        }
+        if sub == "list" {
+            return call_and_print(root, rpc_request(1u64, "actor.list", "", "", "", "", jf))
+        }
+        if name.len() == 0u64 {
+            std.sys.Stdio.eprintln("error: usage: hemera actor $sub <name>")
+            return 2u8
+        }
+        if sub == "inspect" {
+            return call_and_print(root, rpc_request(1u64, "actor.inspect", name, "", "", "", jf))
+        }
+        if sub == "send" {
+            let kind = flag_value(rest, "--kind", flag_value(rest, "-k", "message"))
+            let payload = flag_value(rest, "--payload", "")
+            return call_and_print(root, rpc_request(1u64, "actor.send", name, "", kind, payload, jf))
+        }
+        if sub == "send-batch" {
+            let file = flag_value(rest, "--file", flag_value(rest, "-f", ""))
+            if file.len() == 0u64 {
+                std.sys.Stdio.eprintln("error: usage: hemera actor send-batch <name> --file events.tsv  (lines: kind<TAB>payload)")
+                return 2u8
+            }
+            let text = try { std.sys.Fs.read_text(file)? } catch { _ => { std.sys.Stdio.eprintln("error: cannot read event file $file"); return 1u8 } }
+            let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(262_144u64)
+            let total: u64 = 0u64
+            let chunks: u64 = 0u64
+            for raw in text.split("\n") {
+                let l = raw.trim()
+                if l.len() == 0u64 { continue }
+                if chunk.len() + l.len() + 2u64 > 1_500_000u64 {
+                    let body = try { chunk.to_str()? } catch { _ => "" }
+                    let resp = client_call(root, rpc_request(1u64, "actor.send_batch", name, "", "", body, jf)) catch { e => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1u8 } }
+                    if !resp.ok { return print_response(resp) }
+                    chunk.clear()
+                    chunks += 1u64
+                }
+                chunk.push_bytes(l)
+                chunk.push_byte('\n')
+                total += 1u64
+            }
+            if chunk.len() > 0u64 {
+                let body = try { chunk.to_str()? } catch { _ => "" }
+                let resp = client_call(root, rpc_request(1u64, "actor.send_batch", name, "", "", body, jf)) catch { e => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1u8 } }
+                if !resp.ok { return print_response(resp) }
+                chunks += 1u64
+            }
+            let msg = if want_json { "{\"queued\":$total,\"requests\":$chunks}" } else { "queued $total events from $file in $chunks durable batch(es)" }
+            let bad = try { std.sys.Stdio.write_out("$msg\n")?; false } catch { _ => true }
+            return if bad { 1u8 } else { 0u8 }
+        }
+        if sub == "outbox" {
+            if has_flag(rest, "--clear") {
+                return call_and_print(root, rpc_request(1u64, "actor.outbox.clear", name, "", "", "", jf))
+            }
+            return call_and_print(root, rpc_request(1u64, "actor.outbox", name, "", "", "", jf))
+        }
+        if sub == "dlq" {
+            if has_flag(rest, "--clear") {
+                return call_and_print(root, rpc_request(1u64, "actor.dlq.clear", name, "", "", "", jf))
+            }
+            return call_and_print(root, rpc_request(1u64, "actor.dlq", name, "", "", "", jf))
+        }
+        if sub == "deadletter" {
+            return call_and_print(root, rpc_request(1u64, "actor.deadletter", name, "", "", "", jf))
+        }
+        if sub == "schedule" {
+            let delay = parse_u64_arg(rest, "--delay-ms", 0u64)
+            let kind = flag_value(rest, "--kind", "timer".clone())
+            let payload = flag_value(rest, "--payload", "{}".clone())
+            return call_and_print(root, rpc_request(1u64, "actor.timer.set", name, "${delay}", kind, payload, jf))
+        }
+        if sub == "timers" {
+            return call_and_print(root, rpc_request(1u64, "actor.timer.list", name, "", "", "", jf))
+        }
+        if sub == "run" {
+            return call_and_print(root, rpc_request(1u64, "actor.run", name, "", "", "", jf))
+        }
+        if sub == "resume" {
+            return call_and_print(root, rpc_request(1u64, "actor.resume", name, "", "", "", jf))
+        }
+        if sub == "suspend" {
+            return call_and_print(root, rpc_request(1u64, "actor.suspend", name, "", "", "", jf))
+        }
+        if sub == "delete" {
+            return call_and_print(root, rpc_request(1u64, "actor.delete", name, "", "", "", jf))
+        }
+        std.sys.Stdio.eprintln("error: unknown actor subcommand: $sub")
+        return 2u8
+    }
+    if cmd == "actors" {
+        let sub = if rest.len() > 1u64 { rest[1].clone() } else { "".clone() }
+        if sub == "create-batch" {
+            let prefix = if rest.len() > 2u64 { rest[2].clone() } else { "a".clone() }
+            let count = parse_u64_arg(rest, "--count", 100u64)
+            let adapter = flag_value(rest, "--adapter", "builtin:notes".clone())
+            return call_and_print(root, rpc_request(1u64, "actors.create_batch", prefix, "", adapter, "${count}", jf))
+        }
+        if sub == "send-batch" {
+            let file = if rest.len() > 2u64 { rest[2].clone() } else { flag_value(rest, "--file", "") }
+            if file.len() == 0u64 {
+                std.sys.Stdio.eprintln("error: usage: hemera actors send-batch <file>  (lines: actor<TAB>kind<TAB>payload)")
+                return 2u8
+            }
+            let text = try { std.sys.Fs.read_text(file)? } catch { _ => { std.sys.Stdio.eprintln("error: cannot read event file $file"); return 1u8 } }
+            let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(262_144u64)
+            let chunks: u64 = 0u64
+            for raw in text.split("\n") {
+                let l = raw.trim()
+                if l.len() == 0u64 { continue }
+                if chunk.len() + l.len() + 2u64 > 1_500_000u64 {
+                    let body = try { chunk.to_str()? } catch { _ => "" }
+                    let resp = client_call(root, rpc_request(1u64, "actors.send_batch", "", "", "", body, jf)) catch { e => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1u8 } }
+                    if !resp.ok { return print_response(resp) }
+                    chunk.clear()
+                    chunks += 1u64
+                }
+                chunk.push_bytes(l)
+                chunk.push_byte('\n')
+            }
+            if chunk.len() > 0u64 {
+                let body = try { chunk.to_str()? } catch { _ => "" }
+                let resp = client_call(root, rpc_request(1u64, "actors.send_batch", "", "", "", body, jf)) catch { e => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1u8 } }
+                if !resp.ok { return print_response(resp) }
+                chunks += 1u64
+            }
+            let msg = if want_json { "{\"requests\":$chunks,\"status\":\"ok\"}" } else { "sent $file in $chunks durable batch(es)" }
+            let bad = try { std.sys.Stdio.write_out("$msg\n")?; false } catch { _ => true }
+            return if bad { 1u8 } else { 0u8 }
+        }
+        std.sys.Stdio.eprintln("error: unknown actors subcommand: $sub")
+        return 2u8
+    }
+    if cmd == "gc" {
+        return call_and_print(root, rpc_request(1u64, "admin.gc", "", "", "", "", jf))
+    }
+    if cmd == "replica" {
+        return call_and_print(root, rpc_request(1u64, "replication.status", "", "", "", "", jf))
+    }
+    if cmd == "tick" {
+        let resp = call_and_print(root, rpc_request(1u64, "actors.tick", "", "", "", "", jf))
+        if has_flag(rest, "--run") {
+            return call_and_print(root, rpc_request(1u64, "actors.run_batch", "*".clone(), "", "", "", jf))
+        }
+        return resp
+    }
+    if cmd == "run-all" {
+        // Batch lifecycle call: run every actor that has pending events in one RPC/CLI invocation.
+        return call_and_print(root, rpc_request(1u64, "actors.run_batch", "*".clone(), "", "", "", jf))
+    }
+    if cmd == "workers" {
+        return call_and_print(root, rpc_request(1u64, "workers.list", "", "", "", "", jf))
+    }
+    if cmd == "metrics" {
+        return call_and_print(root, rpc_request(1u64, "metrics", "", "", "", "", jf))
+    }
+    if cmd == "doctor" {
+        return call_and_print(root, rpc_request(1u64, "doctor", "", "", "", "", jf))
+    }
+    if cmd == "ping" {
+        return call_and_print(root, rpc_request(1u64, "ping", "", "", "", "", ""))
+    }
+    std.sys.Stdio.eprintln("error: unknown command: $cmd (try `hemera help`)")
+    2u8
+}

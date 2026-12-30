@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "name": "python-kv",
+  "adapter": "process",
+  "command": "python3 /mnt/c/Users/pator/Desktop/HEMERA/hemera/adapters/python_adapter.py",
+  "fidelity_require": "workspace",
+  "fidelity_prefer": "workspace",
+  "fallback": "workspace",
+  "on_degrade": "notify",
+  "idle_timeout_s": 0,
+  "memory_mb": 256,
+  "pids_max": 64,
+  "workspace": true
+}

@@ -1,0 +1,63 @@
+namespace hemera
+
+test "valid_name accepts safe actor names and rejects traversal" {
+    assert valid_name("notes")
+    assert valid_name("research-agent_01")
+    assert valid_name("a.b")
+    assert !valid_name("")
+    assert !valid_name("../actors/notes")
+    assert !valid_name("a/b")
+    assert !valid_name(".hidden")
+    assert !valid_name("-dash")
+    assert !valid_name("has space")
+    let long = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert long.len() == 65u64
+    assert !valid_name(long)
+}
+
+test "valid_fidelity accepts only the four ladder levels" {
+    assert valid_fidelity("logical")
+    assert valid_fidelity("workspace")
+    assert valid_fidelity("process")
+    assert valid_fidelity("memory")
+    assert !valid_fidelity("")
+    assert !valid_fidelity("Memory")
+    assert !valid_fidelity("disk")
+}
+
+test "Manifest decodes partial JSON and fills defaults" {
+    let m = std.json.decode<Manifest>("{\"name\":\"notes\",\"memory_mb\":512}")?
+    assert m.name == "notes"
+    assert m.schema == 1u64
+    assert m.adapter == "builtin:notes"
+    assert m.fidelity_require == "workspace"
+    assert m.memory_mb == 512u64
+    assert m.pids_max == 64u64
+    assert m.workspace
+    // Unknown fields are ignored for forward compatibility.
+    let m2 = std.json.decode<Manifest>("{\"name\":\"x\",\"future_field\":123}")?
+    assert m2.name == "x"
+}
+
+test "RPC request and event round-trip through JSON" {
+    let req = RpcRequest { id: 7u64, method: "actor.send".clone(), name: "notes".clone(), manifest: "".clone(), kind: "add".clone(), payload: "{\"text\":\"hi\"}".clone(), flag: "json".clone() }
+    let wire = std.json.encode(req)
+    let back = std.json.decode<RpcRequest>(wire)?
+    assert back.id == 7u64
+    assert back.method == "actor.send"
+    assert back.kind == "add"
+    assert back.payload == "{\"text\":\"hi\"}"
+
+    let ev = ActorEvent { id: 3u64, seq: 3u64, kind: "add".clone(), payload: "a\"b\\c\n".clone(), created_ns: 99u64 }
+    let back_ev = std.json.decode<ActorEvent>(std.json.encode(ev))?
+    assert back_ev.seq == 3u64
+    assert back_ev.payload == "a\"b\\c\n"
+}
+
+test "formatting helpers" {
+    assert fmt_bytes(512u64) == "512 B"
+    assert fmt_bytes(2048u64) == "2 KiB"
+    assert fmt_bytes(3_145_728u64) == "3 MiB"
+    assert fmt_us(250u64) == "250 us"
+    assert fmt_us(1500u64) == "1 ms"
+}

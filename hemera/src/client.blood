@@ -1,0 +1,157 @@
+/// Thin JSON-RPC client used by the CLI. Unix: UDS at <root>/hemerad.sock.
+/// Windows: loopback TCP at 127.0.0.1:<port> with a token from <root>/hemerad.addr.
+namespace hemera
+
+pub fn rpc_request(id: u64, method: str, name: str, manifest: str, kind: str, payload: str, flag: str) -> RpcRequest {
+    RpcRequest {
+        id: id, method: method.clone(), name: name.clone(), manifest: manifest.clone(),
+        kind: kind.clone(), payload: payload.clone(), flag: flag.clone(), token: "".clone(),
+    }
+}
+
+fn connect_once(sock: str) -> Option<std.os.Fd> needs { std.os.Libc } {
+    try {
+        let fd: std.os.Fd = std.os.unix_connect(sock)?
+        Option.Some(fd)
+    } catch {
+        std.os.Errno { .. } => Option.None,
+    }
+}
+
+/// Connect over UDS, retrying briefly so callers do not race a daemon that is
+/// still starting or restarting.
+fn connect_wait(sock: str, root: str) -> std.os.Fd needs { std.os.Libc, std.sys.Clock } fails { CliError } {
+    let tries: u64 = 0u64
+    while tries < 150u64 {
+        let attempt: Option<std.os.Fd> = connect_once(sock)
+        match move attempt {
+            .Some(fd) => return fd,
+            .None => {
+                std.sys.Clock.sleep(std.time.millis(20i64))
+                tries += 1u64
+            },
+        }
+    }
+    fail CliError { message: "cannot connect to hemerad at $sock - is `hemera daemon --root $root` running?" }
+}
+
+fn decode_response(acc: std.bytes.Bytes) -> RpcResponse fails { CliError } {
+    if acc.len() == 0u64 {
+        fail CliError { message: "hemerad closed the connection without responding" }
+    }
+    let text = try { acc.to_str()? } catch { std.Malformed { .. } => fail CliError { message: "hemerad response is not UTF-8" } }
+    let nl = text.find("\n") ?? text.len()
+    let first = text[0u64..nl]
+    if first.starts_with("__HEMERA_CHUNKED__ ") {
+        // Streamed reply: header line + base64 chunk lines; reassemble the full
+        // JSON RpcResponse without any single huge protocol line.
+        let rest = if nl < text.len() { text[nl + 1u64..text.len()] } else { "" }
+        let decoded_bytes: Vec<u8> = Vec.new<u8>()
+        for raw_line in rest.lines() {
+            let l = raw_line.trim()
+            if l.len() == 0u64 { continue }
+            let dec = try { std.enc.base64_decode_vec(l, std.enc.Base64.Standard)? } catch { _ => fail CliError { message: "malformed streamed response chunk" } }
+            for b in dec {
+                decoded_bytes.push(b)
+            }
+        }
+        let wire = std.bytes.Bytes.from_vec(move decoded_bytes)
+        let body = try { wire.to_str()? } catch { _ => fail CliError { message: "streamed response is not UTF-8" } }
+        let resp = try { std.json.decode<RpcResponse>(body)? } catch { std.json.Bad { .. } => fail CliError { message: "hemerad sent a malformed streamed response" } }
+        return resp
+    }
+    let resp = try { std.json.decode<RpcResponse>(first)? } catch { std.json.Bad { .. } => fail CliError { message: "hemerad sent a malformed response" } }
+    resp
+}
+
+/// Send one request to hemerad and read one response line.
+fn encode_chunked_wire(text: str) -> str {
+    let data = std.bytes.of_str(text)
+    let total = data.len()
+    let chunk = 49_152u64
+    let chunks = (total + chunk - 1u64) / chunk
+    let out = std.bytes.Bytes.with_capacity(total + chunks * 2u64 + 128u64)
+    out.push_bytes("__HEMERA_CHUNKED__ ${chunks} ${total}\n")
+    let off = 0u64
+    while off < total {
+        let end = if off + chunk < total { off + chunk } else { total }
+        let enc = std.enc.base64_str(data.view_range(off, end), std.enc.Base64.Standard)
+        out.push_bytes(enc)
+        out.push_byte('\n')
+        off = end
+    }
+    let res = try { out.to_str()? } catch { _ => text }
+    res
+}
+
+fn resolve_auth_token(root: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("HEMERA_AUTH_TOKEN") is .Some(v) {
+        return v.clone()
+    }
+    let p = std.path.join(root, "auth.token")
+    let exists = try { std.sys.Fs.exists(p)? } catch { _ => false }
+    if exists {
+        let t = try { std.sys.Fs.read_text(p)? } catch { _ => "" }
+        return t.trim().clone()
+    }
+    "".clone()
+}
+
+pub fn client_call(root: str, req_in: RpcRequest) -> RpcResponse needs { std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Fs, std.sys.Env } fails { CliError } {
+    let req = req_in
+    if req.auth.len() == 0u64 {
+        req.auth = resolve_auth_token(root)
+    }
+    if is_windows_target() {
+        return client_call_windows(root, req)?
+    }
+    let sock = socket_path(root)
+    let conn: std.os.Fd = connect_wait(sock, root)?
+    let raw_wire = "${std.json.encode(req)}\n"
+    let wire = if raw_wire.len() > 262_144u64 { encode_chunked_wire(raw_wire) } else { raw_wire }
+    let wrote = try { std.os.write_all(conn, wire)?; false } catch { std.os.Errno { .. } => true }
+    if wrote {
+        std.os.close_quiet(move conn)
+        fail CliError { message: "write to hemerad failed" }
+    }
+    let acc: std.bytes.Bytes = std.bytes.Bytes.new()
+    let buf: [u8; 65536] = [0u8; 65536]
+    loop {
+        let n = try { std.os.read(conn, mut buf)? } catch { std.os.Errno { .. } => 0u64 }
+        if n == 0u64 { break }
+        for i in 0..n {
+            acc.push_byte(buf[i])
+        }
+        if acc.len() > 268_435_456u64 { break }
+    }
+    std.os.close_quiet(move conn)
+    decode_response(acc)?
+}
+
+fn client_call_windows(root: str, req: RpcRequest) -> RpcResponse needs { std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Fs } fails { CliError } {
+    let token = match read_addr_file(root) {
+        .Some(info) => info.1,
+        .None => "".clone(),
+    }
+    let conn: std.os.Fd = tcp_connect_wait(root)?
+    let out_req = RpcRequest {
+        id: req.id, method: req.method.clone(), name: req.name.clone(), manifest: req.manifest.clone(),
+        kind: req.kind.clone(), payload: req.payload.clone(), flag: req.flag.clone(), token: token,
+        auth: req.auth.clone(),
+    }
+    let raw_wire = "${std.json.encode(out_req)}\n"
+    let wire = if raw_wire.len() > 262_144u64 { encode_chunked_wire(raw_wire) } else { raw_wire }
+    let send_err = try { std.sys.Net.send(conn, wire)?; false } catch { std.sys.IoError { .. } => true }
+    if send_err {
+        std.sys.Net.close_quiet(move conn)
+        fail CliError { message: "write to hemerad failed" }
+    }
+    let acc: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let n = try { std.sys.Net.recv_upto(conn, mut acc, 65536u64)? } catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0u64 { break }
+        if acc.len() > 268_435_456u64 { break }
+    }
+    std.sys.Net.close_quiet(move conn)
+    decode_response(acc)?
+}

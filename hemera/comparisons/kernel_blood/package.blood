@@ -1,0 +1,6 @@
+/// Standalone Blood actor-kernel benchmark: same workload as kernel_rust and kernel_python.
+Package {
+    name: "kernel_blood"
+    version: "0.1.0"
+    entry: "kernel_blood.main"
+}

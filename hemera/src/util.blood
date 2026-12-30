@@ -1,0 +1,109 @@
+/// Small shared helpers: paths, names, ids, time formatting.
+namespace hemera
+
+@derive(std.Show)
+pub struct CliError { pub message: str = "" }
+
+@derive(std.Show)
+pub struct StoreDuplicate { pub message: str = "" }
+
+@derive(std.Show)
+pub struct StoreInvalid { pub message: str = "" }
+
+pub fn now_ns() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
+/// Resolve the data root: explicit flag wins, then $HEMERA_HOME, then ~/.hemera.
+pub fn resolve_root(explicit: str) -> str needs { std.sys.Env } {
+    if explicit != "" {
+        return explicit.clone()
+    }
+    if std.sys.Env.var_non_empty("HEMERA_HOME") is .Some(v) {
+        return v.clone()
+    }
+    let home = std.sys.Env.var_non_empty("HOME") ?? (std.sys.Env.var_non_empty("USERPROFILE") ?? "/tmp")
+    std.path.join(home, ".hemera")
+}
+
+pub fn socket_path(root: str) -> str {
+    std.path.join(root, "hemerad.sock")
+}
+
+pub fn actors_root(root: str) -> str {
+    std.path.join(root, "actors")
+}
+
+pub fn actor_dir(root: str, name: str) -> str {
+    std.path.join(std.path.join(root, "actors"), name)
+}
+
+pub fn actor_meta_path(root: str, name: str) -> str {
+    std.path.join(actor_dir(root, name), "meta.json")
+}
+
+pub fn actor_mailbox_path(root: str, name: str) -> str {
+    std.path.join(actor_dir(root, name), "mailbox.json")
+}
+
+pub fn actor_workspace_path(root: str, name: str) -> str {
+    std.path.join(actor_dir(root, name), "workspace")
+}
+
+pub fn actor_journal_path(root: str, name: str) -> str {
+    std.path.join(actor_dir(root, name), "journal.log")
+}
+
+pub fn actor_mailbox_log_path(root: str, name: str) -> str {
+    std.path.join(actor_dir(root, name), "mailbox.log")
+}
+
+/// Actor names: 1..64 chars of [A-Za-z0-9._-], starting alphanumeric or underscore.
+pub fn valid_name(name: str) -> bool {
+    let n = name.len()
+    if n == 0u64 || n > 64u64 {
+        return false
+    }
+    for i in 0..n {
+        let b = name.byte(i)
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        let digit = b >= '0' && b <= '9'
+        let extra = b == '_' || b == '-' || b == '.'
+        if !(alpha || digit || extra) {
+            return false
+        }
+        if i == 0u64 && !(alpha || digit || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+pub fn valid_fidelity(f: str) -> bool {
+    f == "logical" || f == "workspace" || f == "process" || f == "memory"
+}
+
+/// Unique-enough id for a prototype: monotonic nanoseconds + a caller-supplied salt.
+pub fn new_id(prefix: str, salt: u64) -> (str, u64) needs { std.sys.Clock } {
+    let t = std.sys.Clock.now()
+    (("$prefix-$t-$salt"), t)
+}
+
+/// Format a byte count roughly (B / KiB / MiB).
+pub fn fmt_bytes(n: u64) -> str {
+    if n < 1024u64 {
+        return "${n} B"
+    }
+    if n < 1_048_576u64 {
+        return "${n / 1024u64} KiB"
+    }
+    "${n / 1_048_576u64} MiB"
+}
+
+/// Format microseconds as a short human string.
+pub fn fmt_us(us: u64) -> str {
+    if us < 1000u64 {
+        return "${us} us"
+    }
+    "${us / 1000u64} ms"
+}

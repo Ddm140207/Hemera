@@ -1,0 +1,470 @@
+namespace hemera.actors_tests
+
+// Test-side views of the wire JSON. Keeping these local means the tests check
+// the exact bytes/fields the runtime will persist and parse, independently of
+// the module's private helper structs.
+
+@derive(std.Json)
+priv struct TestNotesState {
+    notes: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct TestAddPayload {
+    text: str
+}
+
+@derive(std.Json)
+priv struct TestAddReply {
+    added: str
+    count: u64
+}
+
+@derive(std.Json, Copy)
+priv struct TestCountReply {
+    count: u64
+}
+
+@derive(std.Json)
+priv struct TestErrorReply {
+    error: str = ""
+}
+
+priv fn notes_add(state: str, text: str) -> hemera.ActorReply {
+    hemera.handle("builtin:notes", state, "add", std.json.encode(TestAddPayload { text: text.clone() }))
+}
+
+priv fn notes_list(state: str) -> hemera.ActorReply {
+    hemera.handle("builtin:notes", state, "list", "")
+}
+
+priv fn notes_count(state: str) -> hemera.ActorReply {
+    hemera.handle("builtin:notes", state, "count", "")
+}
+
+priv fn notes_clear(state: str) -> hemera.ActorReply {
+    hemera.handle("builtin:notes", state, "clear", "")
+}
+
+priv fn counter_inc(state: str, payload: str) -> hemera.ActorReply {
+    hemera.handle("builtin:counter", state, "inc", payload)
+}
+
+priv fn counter_get(state: str) -> hemera.ActorReply {
+    hemera.handle("builtin:counter", state, "get", "")
+}
+
+priv fn counter_reset(state: str) -> hemera.ActorReply {
+    hemera.handle("builtin:counter", state, "reset", "")
+}
+
+priv fn decode_notes_state(text: str) -> TestNotesState {
+    std.json.decode<TestNotesState>(text) ?? TestNotesState {}
+}
+
+priv fn decode_add_reply(text: str) -> TestAddReply {
+    std.json.decode<TestAddReply>(text) ?? TestAddReply { added: "", count: 0u64 }
+}
+
+priv fn error_of(reply: str) -> str {
+    let parsed = std.json.decode<TestErrorReply>(reply) ?? TestErrorReply {}
+    parsed.error
+}
+
+// ---------------------------------------------------------------------------
+// builtin:notes
+// ---------------------------------------------------------------------------
+
+test "notes: fresh list is empty canonical state with workspace file" {
+    let r = notes_list("")
+    assert r.reply == "{\"notes\":[]}"
+    assert r.state == "{\"notes\":[]}"
+    assert r.file_name == "notes.json"
+    assert r.file_content == "{\"notes\":[]}"
+}
+
+test "notes: fresh count is zero" {
+    let r = notes_count("")
+    assert r.reply == "{\"count\":0}"
+    assert r.state == "{\"notes\":[]}"
+    assert r.file_name == "notes.json"
+    assert r.file_content == "{\"notes\":[]}"
+}
+
+test "notes: add appends, list and count read back, clear empties" {
+    let r0 = notes_list("")
+    let r1 = notes_add(r0.state, "remember the milk")
+    assert r1.reply == "{\"added\":\"remember the milk\",\"count\":1}"
+    assert r1.state == "{\"notes\":[\"remember the milk\"]}"
+    assert r1.file_name == "notes.json"
+    assert r1.file_content == r1.state
+
+    let r2 = notes_add(r1.state, "buy blood oranges")
+    assert r2.reply == "{\"added\":\"buy blood oranges\",\"count\":2}"
+    assert r2.state == "{\"notes\":[\"remember the milk\",\"buy blood oranges\"]}"
+    assert r2.file_content == r2.state
+
+    let l = notes_list(r2.state)
+    assert l.reply == "{\"notes\":[\"remember the milk\",\"buy blood oranges\"]}"
+    assert l.state == r2.state
+    assert l.file_name == "notes.json"
+    assert l.file_content == r2.state
+
+    let c = notes_count(r2.state)
+    assert c.reply == "{\"count\":2}"
+    assert c.state == r2.state
+    assert c.file_content == r2.state
+
+    let x = notes_clear(r2.state)
+    assert x.reply == "{\"notes\":[]}"
+    assert x.state == "{\"notes\":[]}"
+    assert x.file_name == "notes.json"
+    assert x.file_content == "{\"notes\":[]}"
+
+    let c2 = notes_count(x.state)
+    assert c2.reply == "{\"count\":0}"
+    assert c2.state == "{\"notes\":[]}"
+}
+
+test "notes: adding an empty string is valid and counts as a note" {
+    let r = notes_add("", "")
+    assert r.reply == "{\"added\":\"\",\"count\":1}"
+    assert r.state == "{\"notes\":[\"\"]}"
+    let c = notes_count(r.state)
+    assert c.reply == "{\"count\":1}"
+}
+
+test "notes: unicode, quotes, newlines and backslashes round-trip" {
+    let tricky = "comprar café 🥛 \"leche\"\nlinea2\t\\fin"
+    let r1 = notes_add("", tricky)
+    let added = decode_add_reply(r1.reply)
+    assert added.added == tricky
+    assert added.count == 1
+    let st1 = decode_notes_state(r1.state)
+    assert st1.notes.len() == 1
+    assert st1.notes[0] == tricky
+
+    let r2 = notes_add(r1.state, "日本語のメモ")
+    let st2 = decode_notes_state(r2.state)
+    assert st2.notes.len() == 2
+    assert st2.notes[0] == tricky
+    assert st2.notes[1] == "日本語のメモ"
+    let l = notes_list(r2.state)
+    assert l.reply == r2.state
+    let listed = decode_notes_state(l.reply)
+    assert listed.notes.len() == 2
+    assert listed.notes[1] == "日本語のメモ"
+}
+
+test "notes: invalid add payload never traps and leaves state unchanged" {
+    let r1 = notes_add("", "primera")
+    let before = r1.state
+    let bad: Vec<str> = ["", "   ", "not json", "{}", "[]", "null", "42", "{\"text\":123}", "{\"text\":null}", "{\"text\":[\"x\"]}", "{\"text\":\"x\""]
+    for p in bad {
+        let r = hemera.handle("builtin:notes", before, "add", p)
+        assert r.reply == "{\"error\":\"invalid payload\"}"
+        assert r.state == before
+        assert r.file_name == "notes.json"
+        assert r.file_content == before
+    }
+    let after = notes_list(before)
+    assert after.reply == "{\"notes\":[\"primera\"]}"
+    assert after.state == before
+}
+
+test "notes: unknown event kind keeps state and reports an error" {
+    let r1 = notes_add("", "a")
+    let r = hemera.handle("builtin:notes", r1.state, "delete", "{\"text\":\"b\"}")
+    assert r.reply == "{\"error\":\"unknown event kind\"}"
+    assert r.state == r1.state
+    assert r.file_name == "notes.json"
+    assert r.file_content == r1.state
+    let l = notes_list(r.state)
+    assert l.reply == "{\"notes\":[\"a\"]}"
+}
+
+test "notes: unreadable stored state falls back to fresh without trapping" {
+    let bad_states: Vec<str> = ["garbage", "{}", "[]", "null", "42", "{\"notes\":\"nope\"}", "{\"notes\":[1,2]}", "{\"notes\":[null]}", "{"]
+    for s in bad_states {
+        let l = notes_list(s)
+        assert l.reply == "{\"notes\":[]}"
+        assert l.state == "{\"notes\":[]}"
+        assert l.file_name == "notes.json"
+        assert l.file_content == "{\"notes\":[]}"
+        let a = notes_add(s, "x")
+        assert a.reply == "{\"added\":\"x\",\"count\":1}"
+        assert a.state == "{\"notes\":[\"x\"]}"
+        assert a.file_content == a.state
+    }
+}
+
+test "notes: extra state fields are ignored and canonical state is byte-stable" {
+    let r1 = notes_add("", "a")
+    let r2 = notes_add(r1.state, "b")
+    let again = notes_list(r2.state)
+    let again2 = notes_list(again.state)
+    assert again.state == r2.state
+    assert again2.state == r2.state
+    assert again.reply == r2.state
+    let c1 = notes_count(r2.state)
+    let c2 = notes_count(c1.state)
+    assert c1.state == c2.state
+    assert c1.reply == c2.reply
+    assert c1.reply == "{\"count\":2}"
+
+    // A valid but non-canonical state text is normalized on the way out.
+    let padded = "  { \"notes\" : [ \"a\" , \"b\" ] }  "
+    let norm = notes_list(padded)
+    assert norm.state == r2.state
+    assert norm.reply == r2.state
+    assert norm.file_content == r2.state
+
+    let with_extra = "{\"notes\":[\"a\",\"b\"],\"extra\":123}"
+    let cleaned = notes_list(with_extra)
+    assert cleaned.state == r2.state
+    assert cleaned.file_content == r2.state
+}
+
+test "notes: full runner-style script over handle()" {
+    let state: str = ""
+    let out: Vec<str> = Vec.new<str>()
+    let state_after = state
+    // event 1: add
+    let r1 = hemera.handle("builtin:notes", state_after, "add", "{\"text\":\"one\"}")
+    out.push(r1.reply)
+    let state_after1 = r1.state
+    // event 2: add
+    let r2 = hemera.handle("builtin:notes", state_after1, "add", "{\"text\":\"two\"}")
+    out.push(r2.reply)
+    let state_after2 = r2.state
+    // event 3: count
+    let r3 = hemera.handle("builtin:notes", state_after2, "count", "")
+    out.push(r3.reply)
+    let state_after3 = r3.state
+    // event 4: list
+    let r4 = hemera.handle("builtin:notes", state_after3, "list", "")
+    out.push(r4.reply)
+    let state_after4 = r4.state
+    // event 5: clear
+    let r5 = hemera.handle("builtin:notes", state_after4, "clear", "")
+    out.push(r5.reply)
+    let state_after5 = r5.state
+    assert out.len() == 5
+    assert out[0] == "{\"added\":\"one\",\"count\":1}"
+    assert out[1] == "{\"added\":\"two\",\"count\":2}"
+    assert out[2] == "{\"count\":2}"
+    assert out[3] == "{\"notes\":[\"one\",\"two\"]}"
+    assert out[4] == "{\"notes\":[]}"
+    assert state_after5 == "{\"notes\":[]}"
+    assert r5.file_content == "{\"notes\":[]}"
+}
+
+// ---------------------------------------------------------------------------
+// builtin:counter
+// ---------------------------------------------------------------------------
+
+test "counter: fresh get is zero" {
+    let r = counter_get("")
+    assert r.reply == "{\"count\":0}"
+    assert r.state == "{\"count\":0}"
+    assert r.file_name == ""
+    assert r.file_content == ""
+}
+
+test "counter: inc defaults to one, accepts by K, get and reset" {
+    let r1 = counter_inc("", "")
+    assert r1.reply == "{\"count\":1}"
+    assert r1.state == "{\"count\":1}"
+    assert r1.file_name == ""
+    assert r1.file_content == ""
+
+    let r2 = counter_inc(r1.state, "   ")
+    assert r2.reply == "{\"count\":2}"
+    assert r2.state == "{\"count\":2}"
+
+    let r3 = counter_inc(r2.state, "{}")
+    assert r3.reply == "{\"count\":3}"
+    assert r3.state == "{\"count\":3}"
+
+    let r4 = counter_inc(r3.state, "{\"by\":5}")
+    assert r4.reply == "{\"count\":8}"
+    assert r4.state == "{\"count\":8}"
+
+    let r5 = counter_inc(r4.state, "{\"by\":0}")
+    assert r5.reply == "{\"count\":8}"
+    assert r5.state == r4.state
+
+    let r6 = counter_inc(r5.state, "{\"by\":1000000000}")
+    assert r6.reply == "{\"count\":1000000008}"
+    assert r6.state == "{\"count\":1000000008}"
+
+    let g = counter_get(r6.state)
+    assert g.reply == "{\"count\":1000000008}"
+    assert g.state == r6.state
+    assert g.file_name == ""
+    assert g.file_content == ""
+
+    let reset = counter_reset(r6.state)
+    assert reset.reply == "{\"count\":0}"
+    assert reset.state == "{\"count\":0}"
+    assert reset.file_name == ""
+    assert reset.file_content == ""
+
+    let g2 = counter_get(reset.state)
+    assert g2.reply == "{\"count\":0}"
+    assert g2.state == "{\"count\":0}"
+}
+
+test "counter: invalid inc payload never traps and keeps state" {
+    let r1 = counter_inc("", "{\"by\":5}")
+    let before = r1.state
+    let bad: Vec<str> = ["not json", "[]", "null", "42", "{\"by\":-1}", "{\"by\":\"5\"}", "{\"by\":1.5}", "{\"by\":1.0}", "{\"by\":null}", "{\"by\":true}", "{\"by\":[1]}", "{\"by\":{}}", "{\"by\":1000000001}", "{\"by\":18446744073709551615}", "{"]
+    for p in bad {
+        let r = counter_inc(before, p)
+        assert r.reply == "{\"error\":\"invalid payload\"}"
+        assert r.state == before
+        assert r.file_name == ""
+        assert r.file_content == ""
+    }
+    let g = counter_get(before)
+    assert g.reply == "{\"count\":5}"
+}
+
+test "counter: unknown event kind keeps state and reports an error" {
+    let r1 = counter_inc("", "{\"by\":3}")
+    let r = hemera.handle("builtin:counter", r1.state, "dec", "{\"by\":1}")
+    assert r.reply == "{\"error\":\"unknown event kind\"}"
+    assert r.state == r1.state
+    assert r.file_name == ""
+    assert r.file_content == ""
+    let g = counter_get(r.state)
+    assert g.reply == "{\"count\":3}"
+}
+
+test "counter: unreadable stored state falls back to fresh without trapping" {
+    let bad_states: Vec<str> = ["garbage", "{}", "[]", "null", "{\"count\":\"3\"}", "{\"count\":-1}", "{\"count\":1.5}", "{\"count\":true}", "{\"count\":null}", "{"]
+    for s in bad_states {
+        let g = counter_get(s)
+        assert g.reply == "{\"count\":0}"
+        assert g.state == "{\"count\":0}"
+        let i = counter_inc(s, "{\"by\":2}")
+        assert i.reply == "{\"count\":2}"
+        assert i.state == "{\"count\":2}"
+    }
+}
+
+test "counter: overflow is reported instead of wrapping or trapping" {
+    let max_state = "{\"count\":18446744073709551615}"
+    let r = counter_inc(max_state, "{\"by\":1}")
+    assert r.reply == "{\"error\":\"count overflow\"}"
+    assert r.state == max_state
+
+    let r0 = counter_inc(max_state, "{\"by\":0}")
+    assert r0.reply == "{\"count\":18446744073709551615}"
+    assert r0.state == max_state
+
+    let edge = "{\"count\":18446744073709551605}"
+    let r2 = counter_inc(edge, "{\"by\":10}")
+    assert r2.reply == "{\"count\":18446744073709551615}"
+    assert r2.state == max_state
+
+    let r3 = counter_inc(r2.state, "{\"by\":1}")
+    assert r3.reply == "{\"error\":\"count overflow\"}"
+    assert r3.state == max_state
+}
+
+test "counter: extra state fields are ignored and canonical state is byte-stable" {
+    let r1 = counter_inc("", "{\"by\":4}")
+    let again = counter_get(r1.state)
+    let again2 = counter_get(again.state)
+    assert again.state == r1.state
+    assert again2.state == r1.state
+    assert again.reply == "{\"count\":4}"
+    assert again2.reply == "{\"count\":4}"
+
+    let padded = "  { \"count\" : 4 }  "
+    let norm = counter_get(padded)
+    assert norm.state == r1.state
+    assert norm.reply == "{\"count\":4}"
+
+    let with_extra = "{\"count\":4,\"extra\":123}"
+    let cleaned = counter_get(with_extra)
+    assert cleaned.state == r1.state
+    assert cleaned.reply == "{\"count\":4}"
+
+    let by_extra = counter_inc(r1.state, "{\"by\":2,\"extra\":\"ignored\"}")
+    assert by_extra.reply == "{\"count\":6}"
+    assert by_extra.state == "{\"count\":6}"
+}
+
+// ---------------------------------------------------------------------------
+// builtin:echo
+// ---------------------------------------------------------------------------
+
+test "echo: returns payload verbatim and keeps empty state" {
+    let payloads: Vec<str> = ["", "hello", "{\"a\":1}", "café 🥛 \"quoted\"\nline", "  spaces  ", "{\"error\":\"not really\"}"]
+    for p in payloads {
+        let r = hemera.handle("builtin:echo", "ignored state", "anything", p)
+        assert r.reply == p
+        assert r.state == ""
+        assert r.file_name == ""
+        assert r.file_content == ""
+    }
+    let e = hemera.handle("builtin:echo", "", "", "")
+    assert e.reply == ""
+    assert e.state == ""
+    assert e.file_name == ""
+    assert e.file_content == ""
+}
+
+// ---------------------------------------------------------------------------
+// dispatch / unknown adapter / derives
+// ---------------------------------------------------------------------------
+
+test "unknown adapter returns an error and keeps state unchanged" {
+    let r = hemera.handle("builtin:nope", "{\"count\":3}", "inc", "{\"by\":5}")
+    assert r.reply == "{\"error\":\"unknown adapter\"}"
+    assert r.state == "{\"count\":3}"
+    assert r.file_name == ""
+    assert r.file_content == ""
+    assert error_of(r.reply) == "unknown adapter"
+
+    let r2 = hemera.handle("", "", "list", "")
+    assert r2.reply == "{\"error\":\"unknown adapter\"}"
+    assert r2.state == ""
+    assert r2.file_name == ""
+    assert r2.file_content == ""
+
+    let r3 = hemera.handle("builtin:notes2", "custom", "add", "{\"text\":\"x\"}")
+    assert r3.reply == "{\"error\":\"unknown adapter\"}"
+    assert r3.state == "custom"
+
+    let r4 = hemera.handle("notes", "", "list", "")
+    assert r4.reply == "{\"error\":\"unknown adapter\"}"
+}
+
+test "adapter_exists covers the three built-ins only" {
+    assert hemera.adapter_exists("builtin:notes")
+    assert hemera.adapter_exists("builtin:counter")
+    assert hemera.adapter_exists("builtin:echo")
+    assert !hemera.adapter_exists("")
+    assert !hemera.adapter_exists("notes")
+    assert !hemera.adapter_exists("counter")
+    assert !hemera.adapter_exists("builtin:unknown")
+    assert !hemera.adapter_exists("builtin:notes2")
+    assert !hemera.adapter_exists("builtin:notes ")
+    assert !hemera.adapter_exists("BUILTIN:NOTES")
+    assert !hemera.adapter_exists("process")
+}
+
+test "ActorReply derives Json, Show and Eq with canonical field order" {
+    let a = hemera.ActorReply { state: "s", reply: "r" }
+    let b = hemera.ActorReply { state: "s", reply: "r", file_name: "", file_content: "" }
+    assert a == b
+    assert a != hemera.ActorReply { state: "s", reply: "r", file_name: "f" }
+    let j = std.json.encode(a)
+    assert j == "{\"state\":\"s\",\"reply\":\"r\",\"file_name\":\"\",\"file_content\":\"\",\"effects\":[]}"
+    let back = std.json.decode<hemera.ActorReply>(j) ?? hemera.ActorReply {}
+    assert back == a
+    assert std.text.show(a).contains("ActorReply")
+}

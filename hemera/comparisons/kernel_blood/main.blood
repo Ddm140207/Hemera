@@ -1,0 +1,110 @@
+/// Optimized Blood language-benchmark kernel: single-pass byte scanning over the
+/// events file, direct JSON state construction into one Bytes buffer, append to
+/// journal.log + fdatasync (SyncMode.Ordered, skipped with KERNEL_NOSYNC=1), and
+/// atomic meta.json snapshot (temp + rename, no fsync). Same observable output
+/// as kernel_rust and kernel_python.
+namespace kernel_blood
+
+fn append_synced(path: str, state: str, nosync: bool) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append) ?? return
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = try { std.sys.Fs.write_all(fd, state)?; false } catch { _ => true }
+    let _ = try { std.sys.Fs.write_all(fd, "\n")?; false } catch { _ => true }
+    if !nosync {
+        let _ = try { std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?; false } catch { _ => true }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 3u64 {
+        std.sys.Stdio.eprintln("usage: kernel_blood <counter|notes> <evfile> <outdir>")
+        return 2u8
+    }
+    let mode = args[0].clone()
+    let evpath = args[1].clone()
+    let outdir = args[2].clone()
+    let t0 = std.sys.Clock.now()
+    let data = try { std.sys.Fs.read(evpath)? } catch { _ => { std.sys.Stdio.eprintln("cannot read events"); return 1u8 } }
+    let n = data.len()
+    let count: u64 = 0u64
+    let state: str = ""
+    let i: u64 = 0u64
+    if mode == "counter" {
+        let value: u64 = 0u64
+        while i < n {
+            // skip event kind to the tab
+            while i < n && data[i] != '\t' {
+                i += 1u64
+            }
+            if i >= n {
+                break
+            }
+            i += 1u64
+            count += 1u64
+            let v: u64 = 0u64
+            while i < n && data[i] >= '0' && data[i] <= '9' {
+                v = v * 10u64 + (data[i] - '0').to_u64()
+                i += 1u64
+            }
+            value += v
+            while i < n && data[i] != '\n' {
+                i += 1u64
+            }
+            i += 1u64
+        }
+        state = "{\"count\":$value}"
+    } else {
+        let out = std.bytes.Bytes.with_capacity(n + 32u64)
+        out.push_bytes("{\"notes\":[")
+        let first = true
+        while i < n {
+            while i < n && data[i] != '\t' {
+                i += 1u64
+            }
+            if i >= n {
+                break
+            }
+            i += 1u64
+            count += 1u64
+            let start = i
+            while i < n && data[i] != '\n' {
+                i += 1u64
+            }
+            let mut_end = i
+            if mut_end > start && data[mut_end - 1u64] == '\r' {
+                mut_end -= 1u64
+            }
+            if !first {
+                out.push_byte(',')
+            }
+            first = false
+            out.push_byte('"')
+            out.push_bytes(data[start..mut_end])
+            out.push_byte('"')
+            i += 1u64
+        }
+        out.push_bytes("]}")
+        state = try { out.to_str()? } catch { _ => "{}" }
+    }
+    let nosync = std.sys.Env.var_non_empty("KERNEL_NOSYNC") is .Some(v) && v == "1"
+    append_synced(std.path.join(outdir, "journal.log"), state, nosync)
+    // Minimal atomic snapshot (same as Rust/Python): create temp, write, close, rename.
+    let tmp = std.path.join(outdir, "meta.json.tmp")
+    let dst = std.path.join(outdir, "meta.json")
+    let snap_ok = try {
+        {
+            let fd2 = std.sys.Fs.open(tmp, std.sys.OpenHow.Truncate)?
+            defer std.sys.Fs.close_quiet(move fd2)
+            std.sys.Fs.write_all(fd2, state)?
+        }
+        std.sys.Fs.rename(tmp, dst)?
+        false
+    } catch { _ => true }
+    let _ = snap_ok
+    let t1 = std.sys.Clock.now()
+    let us = (t1 - t0) / 1000u64
+    let bytes = state.len()
+    let _ = try { std.sys.Stdio.write_out("{\"lang\":\"blood\",\"mode\":\"$mode\",\"events\":$count,\"elapsed_us\":$us,\"output_bytes\":$bytes}\n")?; false } catch { _ => true }
+    0u8
+}

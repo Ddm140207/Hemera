@@ -1,0 +1,7 @@
+/// Hemera 0.1 prototype — single-binary persistent actor kernel (Blood 0.0.27).
+Package {
+    name: "hemera"
+    version: "0.1.0"
+    entry: "hemera.main"
+    ffi: Ffi {}
+}

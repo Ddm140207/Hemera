@@ -1,0 +1,78 @@
+/// Cross-platform transport helpers.
+///
+/// Linux/macOS use a Unix-domain socket at <root>/hemerad.sock (peer-UID checked).
+/// Windows has no UDS in Blood's std, so the daemon listens on 127.0.0.1 with an
+/// OS-assigned port and writes "port:token" to <root>/hemerad.addr. Clients read
+/// that file and send the token with every RPC request.
+namespace hemera
+
+pub fn is_windows_target() -> bool {
+    std.os.target() is .Windows
+}
+
+pub fn is_linux_target() -> bool {
+    std.os.target() is .Linux
+}
+
+pub fn addr_file_path(root: str) -> str {
+    std.path.join(root, "hemerad.addr")
+}
+
+pub fn write_addr_file(root: str, port: u16, token: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(addr_file_path(root), std.bytes.of_str("${port}:$token"))?
+}
+
+pub fn read_addr_file(root: str) -> Option<(u16, str)> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(addr_file_path(root))? } catch { _ => return Option.None }
+    let parts = text.trim().split(":")
+    if parts.len() < 2u64 {
+        return Option.None
+    }
+    let p = std.num.parse_u64(parts[0]) ?? 0u64
+    if p == 0u64 || p > 65535u64 {
+        return Option.None
+    }
+    Option.Some((p.to_u16(), parts[1].clone()))
+}
+
+pub fn new_token(port: u16) -> str needs { std.sys.Clock } {
+    let (id, _t) = new_id("tok", port.to_u64())
+    id
+}
+
+/// Connect to the Windows loopback daemon, retrying briefly while it starts.
+pub fn tcp_connect_wait(root: str) -> std.os.Fd needs { std.sys.Net, std.sys.Clock, std.sys.Fs } fails { CliError } {
+    let tries: u64 = 0u64
+    while tries < 150u64 {
+        let addr = read_addr_file(root)
+        match move addr {
+            .Some(info) => {
+                let port = info.0
+                let sa = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: port }
+                let attempt: Option<std.os.Fd> = try {
+                    let fd = std.sys.Net.connect(sa, Option.None)?
+                    Option.Some(fd)
+                } catch {
+                    std.sys.IoError { .. } => Option.None,
+                }
+                match move attempt {
+                    .Some(fd) => return fd,
+                    .None => {},
+                }
+            },
+            .None => {},
+        }
+        std.sys.Clock.sleep(std.time.millis(20i64))
+        tries += 1u64
+    }
+    fail CliError { message: "cannot connect to hemerad at $root - is `hemera daemon --root $root` running?" }
+}
+
+pub fn has_newline(bytes: [u8]) -> bool {
+    for i in 0..bytes.len() {
+        if bytes[i] == '\n' {
+            return true
+        }
+    }
+    false
+}

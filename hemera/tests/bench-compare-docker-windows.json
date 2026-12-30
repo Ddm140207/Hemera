@@ -1,0 +1,20 @@
+{
+  "timestamp_utc": "2026-12-30T16:46:38Z",
+  "note": "Docker Desktop 29.10.1 Linux containers (WSL2 backend) measured from Windows host; Docker CLI not integrated into the WSL distro",
+  "docker_alpine_true": {
+    "n": 15,
+    "min_ms": 354.6554000005126,
+    "p50_ms": 393.4181000003591,
+    "p95_ms": 591.1061299989931,
+    "max_ms": 594.795899999328,
+    "mean_ms": 434.02787333348147
+  },
+  "docker_alpine_python_print": {
+    "n": 10,
+    "min_ms": 387.6683999998495,
+    "p50_ms": 478.5347999990918,
+    "p95_ms": 575.6343499994371,
+    "max_ms": 607.8547999989241,
+    "mean_ms": 486.85545999975875
+  }
+}

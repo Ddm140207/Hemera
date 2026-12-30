@@ -1,0 +1,11 @@
+/// Hemera entry point: single binary containing the CLI, the daemon and the
+/// built-in adapter runtime.
+namespace hemera
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.sys.Net, std.sys.ProcSys } {
+    let args = std.os.args()
+    let (root_explicit, want_json, rest) = strip_root_and_json(args)
+    provide { std.os.Libc } {
+        cli_main(root_explicit, want_json, rest)
+    }
+}

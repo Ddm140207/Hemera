@@ -1,0 +1,117 @@
+{
+  "timestamp_utc": "2026-12-30T18:07:06Z",
+  "count": 100000,
+  "platform": "Linux 6.6.87.2-microsoft-standard-WSL2",
+  "counter_100k": {
+    "scenario": "counter_100k",
+    "events": 100000,
+    "root": "/tmp/hemera-100k-counter-ob8gyrb7",
+    "generate_file_ms": 9.656576998531818,
+    "events_file_bytes": 1300000,
+    "send_batch": {
+      "wall_ms": 61.53565499745309,
+      "events_per_sec": 1625074.1136035507,
+      "output": "queued 100000 events from /tmp/hemera-events-counter-100000.tsv in 1 durable batch(es)",
+      "daemon_rss_kb_after_send": 26112
+    },
+    "run": {
+      "wall_ms": 31.24112599901855,
+      "events_per_sec": 3200908.955814894,
+      "processed": 100000,
+      "wake_us": 2987,
+      "checkpoint_us": 5331,
+      "reply": "{\"count\":100000}",
+      "daemon_rss_kb_after_run": 31360
+    },
+    "inspect": {
+      "wall_ms": 5.453457999974489,
+      "status": "SUSPENDED",
+      "pending": 0,
+      "events_processed": 100000,
+      "state_bytes": 16,
+      "generation": 100002
+    },
+    "second_run": {
+      "wall_ms": 3.651383999735117,
+      "processed": 0
+    },
+    "single_send_after_100k": {
+      "wall_ms": 7.239386001601815,
+      "output": "queued event seq=100001 kind=inc"
+    },
+    "run_after_single": {
+      "wall_ms": 4.980944998562336,
+      "processed": 1,
+      "reply": "{\"count\":100005}"
+    },
+    "correct": true,
+    "correct_expected": "count=100000 then 0 then count=100005",
+    "data_dir_bytes": 2156,
+    "size_mailbox.log": 90,
+    "size_journal.log": 1358,
+    "size_meta.json": 678
+  },
+  "notes_100k": {
+    "scenario": "notes_100k",
+    "events": 100000,
+    "root": "/tmp/hemera-100k-notes-_asrgxwi",
+    "generate_file_ms": 137.91294500045478,
+    "events_file_bytes": 2800000,
+    "send_batch": {
+      "wall_ms": 96.41971999965608,
+      "events_per_sec": 1037132.2380977324,
+      "daemon_rss_kb_after_send": 23168
+    },
+    "run": {
+      "wall_ms": 47.669753002002835,
+      "events_per_sec": 2097766.2711153235,
+      "processed": 100000,
+      "wake_us": 6248,
+      "checkpoint_us": 13545,
+      "reply": "{\"added\":\"note-099999\",\"count\":100000}",
+      "state_bytes": 1400011,
+      "daemon_rss_kb_after_run": 33392
+    },
+    "list_verify": {
+      "wall_ms": 35.036248998716474,
+      "count": 100000,
+      "first": "note-000000",
+      "last": "note-099999",
+      "unique": 100000,
+      "reply_bytes": 1400011
+    },
+    "second_run": {
+      "wall_ms": 9.979737000539899,
+      "processed": 0
+    },
+    "inspect": {
+      "wall_ms": 10.53915100172162,
+      "status": "SUSPENDED",
+      "pending": 0,
+      "events_processed": 100001,
+      "state_bytes": 1400011
+    },
+    "correct": true,
+    "data_dir_bytes": 4601449,
+    "size_mailbox.log": 81,
+    "size_journal.log": 1600664,
+    "size_meta.json": 1600663,
+    "size_workspace/notes.json": 1400011
+  },
+  "counter_100k_crash": {
+    "scenario": "counter_100k_crash",
+    "events": 100000,
+    "root": "/tmp/hemera-100k-crash-kzb68w60",
+    "send_batch_ms": 46.97328800149262,
+    "run_after_restart": {
+      "wall_ms": 45.88214099779725,
+      "processed": 100000,
+      "reply": "{\"count\":100000}",
+      "wake_us": 2848,
+      "checkpoint_us": 17094
+    },
+    "second_run_processed": 0,
+    "correct": true
+  },
+  "total_wall_ms": 1103.321312000975
+}

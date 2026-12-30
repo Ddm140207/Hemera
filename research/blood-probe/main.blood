@@ -1,0 +1,74 @@
+namespace proto
+
+@derive(std.Json, Show)
+struct ActorState {
+    id: u64
+    status: str
+    msgs: Vec<u64>
+}
+
+pub shareable extern service SandboxProbe {
+    fn proto_ns_probe() -> i64 = "proto_ns_probe";
+}
+
+fn work(items: u64) -> u64 {
+    loop (i: u64 = 0, acc: u64 = 0) {
+        if i >= items { break acc }
+        continue(i + 1u64, acc + (i * 2654435761u64) % 1000003u64)
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.sys.Nonzero } {
+    let n: u64 = 10000u64
+    let actors: Vec<ActorState> = Vec.with_capacity<ActorState>(n)
+    for i in 0..n {
+        let m: Vec<u64> = Vec.with_capacity<u64>(8u64)
+        for j in 0..8u64 { m.push(i * 10u64 + j) }
+        actors.push(ActorState { id: i, status: "idle", msgs: move m })
+    }
+    let t0 = std.sys.Clock.now()
+    let enc = std.json.encode(actors)
+    let t1 = std.sys.Clock.now()
+    std.sys.write_text("/tmp/proto-state.json", enc)?
+    let t2 = std.sys.Clock.now()
+    let text = std.sys.Fs.read_text("/tmp/proto-state.json")?
+    let t3 = std.sys.Clock.now()
+    let back = std.json.decode<Vec<ActorState>>(text)?
+    let t4 = std.sys.Clock.now()
+    assert back.len() == n
+    assert back[9999u64].msgs[7u64] == 99997u64
+    std.sys.Stdio.write_out("RESULT checkpoint actors=$n bytes=${enc.len()} encode_us=${(t1 - t0) / 1000u64} write_us=${(t2 - t1) / 1000u64} read_us=${(t3 - t2) / 1000u64} decode_us=${(t4 - t3) / 1000u64}\n")?
+
+    let ts = std.sys.Clock.now()
+    for _ in 0..200u64 {
+        let _ = std.sys.Process.run(std.sys.command("/bin/true"))?
+    }
+    let te = std.sys.Clock.now()
+    let spawn_us = (te - ts) / 1000u64
+    let spawn_each = (te - ts) / 200u64
+    std.sys.Stdio.write_out("RESULT spawn_true runs=200 total_us=$spawn_us per_us=$spawn_each\n")?
+
+    let items: u64 = 8_000_000u64
+    let single0 = std.sys.Clock.now()
+    let s1 = work(items)
+    let single1 = std.sys.Clock.now()
+    let par0 = std.sys.Clock.now()
+    let total = provide { std.tasks.PoolTasks } {
+        scope {
+            let a = fork { work(items) }
+            let b = fork { work(items) }
+            let c = fork { work(items) }
+            let d = fork { work(items) }
+            let e = fork { work(items) }
+            let f = fork { work(items) }
+            let g = fork { work(items) }
+            let h = fork { work(items) }
+            std.tasks.Task.join_ok(move a) + std.tasks.Task.join_ok(move b) + std.tasks.Task.join_ok(move c) + std.tasks.Task.join_ok(move d) + std.tasks.Task.join_ok(move e) + std.tasks.Task.join_ok(move f) + std.tasks.Task.join_ok(move g) + std.tasks.Task.join_ok(move h)
+        }
+    }
+    let par1 = std.sys.Clock.now()
+    std.sys.Stdio.write_out("RESULT work single_ms=${(single1 - single0) / 1_000_000u64} parallel8x_ms=${(par1 - par0) / 1_000_000u64} sum=$s1/$total\n")?
+
+    let mask = provide { SandboxProbe } { SandboxProbe.proto_ns_probe() }
+    std.sys.Stdio.write_out("RESULT ns_probe_mask=$mask (user=1 mnt=2 pid=4 net=8 uts=16 ipc=32 nnp=64 seccomp_strict=128)\n")?
+}

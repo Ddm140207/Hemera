@@ -1,0 +1,1326 @@
+/// hemerad: single-node daemon. Serves a flat JSON RPC over a Unix domain
+/// socket, one request per connection, sequentially. All state lives in the
+/// data root; the daemon keeps no authoritative state in memory.
+namespace hemera
+
+fn ok_resp(id: u64, result: str) -> RpcResponse {
+    RpcResponse { id: id, ok: true, error: "", message: "", result: result.clone() }
+}
+
+fn err_resp(id: u64, code: str, message: str) -> RpcResponse {
+    RpcResponse { id: id, ok: false, error: code.clone(), message: message.clone(), result: "" }
+}
+
+fn pending_events(root: str, name: str, meta: ActorMeta) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if meta.last_processed_seq + 1u64 >= meta.next_seq {
+        return 0u64
+    }
+    let mb = store_load_mailbox(root, name)?
+    let n: u64 = 0u64
+    for ev in mb {
+        if ev.seq > meta.last_processed_seq {
+            n += 1u64
+        }
+    }
+    n
+}
+
+fn actor_view(root: str, meta: ActorMeta) -> ActorView needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let pend = pending_events(root, meta.name, meta)?
+    let actual = if meta.fidelity_require == "logical" {
+        "logical".clone()
+    } else if meta.fidelity_require == "process" {
+        "process".clone()
+    } else {
+        "workspace".clone()
+    }
+    ActorView {
+        name: meta.name.clone(),
+        id: meta.id.clone(),
+        adapter: meta.adapter.clone(),
+        status: meta.status.clone(),
+        generation: meta.generation,
+        pending_events: pend,
+        events_processed: meta.events_processed,
+        wake_count: meta.wake_count,
+        fidelity_required: meta.fidelity_require.clone(),
+        fidelity_actual: actual,
+        degraded_count: meta.degraded_count,
+        last_error: meta.last_error.clone(),
+        last_reply: meta.last_reply.clone(),
+        state_bytes: meta.state.len(),
+        workspace: meta.workspace,
+        idle_timeout_s: meta.idle_timeout_s,
+        last_checkpoint_us: meta.last_checkpoint_us,
+        last_wake_us: meta.last_wake_us,
+        created_ns: meta.created_ns,
+        updated_ns: meta.updated_ns,
+    }
+}
+
+fn view_text(v: ActorView) -> str {
+    "name: ${v.name}\nid: ${v.id}\nadapter: ${v.adapter}\nstatus: ${v.status}\ngeneration: ${v.generation}\npending_events: ${v.pending_events}\nevents_processed: ${v.events_processed}\nfidelity_required: ${v.fidelity_required}\nfidelity_actual: ${v.fidelity_actual}\ndegraded_count: ${v.degraded_count}\nstate_bytes: ${v.state_bytes}\nlast_wake_us: ${v.last_wake_us}\nlast_checkpoint_us: ${v.last_checkpoint_us}\nlast_error: ${v.last_error}\nlast_reply: ${v.last_reply}\n"
+}
+
+fn run_result_text(r: RunResult) -> str {
+    "actor: ${r.name}\nprocessed: ${r.processed}\ngeneration: ${r.generation}\nstatus: ${r.status}\nwake_us: ${r.wake_us}\ncheckpoint_us: ${r.checkpoint_us}\nstate_bytes: ${r.processed_bytes}\nreply: ${r.reply}\n"
+}
+
+fn metrics_counts(root: str) -> MetricsCounts needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let names = store_list_actor_names(root)?
+    let c: MetricsCounts = MetricsCounts {}
+    for i in 0..names.len() {
+        let m = store_load_meta(root, names[i])?
+        c.actors += 1u64
+        if m.status == "SUSPENDED" || m.status == "CREATED" { c.suspended += 1u64 }
+        if m.status == "FAILED" { c.failed += 1u64 }
+        c.events_processed += m.events_processed
+        if m.generation > 1u64 { c.checkpoints += m.generation - 1u64 }
+        c.degraded_resumes += m.degraded_count
+        c.state_bytes += m.state.len()
+    }
+    c
+}
+
+fn metrics_text(c: MetricsCounts) -> str {
+    "# HELP hemera_actors Number of registered actors.\n# TYPE hemera_actors gauge\nhemera_actors ${c.actors}\n# HELP hemera_actors_suspended Actors currently suspended.\n# TYPE hemera_actors_suspended gauge\nhemera_actors_suspended ${c.suspended}\n# HELP hemera_actors_failed Actors in FAILED state.\n# TYPE hemera_actors_failed gauge\nhemera_actors_failed ${c.failed}\n# HELP hemera_events_processed_total Events committed across actors.\n# TYPE hemera_events_processed_total counter\nhemera_events_processed_total ${c.events_processed}\n# HELP hemera_checkpoints_total Checkpoint generations committed.\n# TYPE hemera_checkpoints_total counter\nhemera_checkpoints_total ${c.checkpoints}\n# HELP hemera_degraded_resumes_total Resumes below required fidelity.\n# TYPE hemera_degraded_resumes_total counter\nhemera_degraded_resumes_total ${c.degraded_resumes}\n# HELP hemera_state_bytes_total Serialized actor state bytes.\n# TYPE hemera_state_bytes_total gauge\nhemera_state_bytes_total ${c.state_bytes}\n# HELP hemera_idle_compute_millis Compute spent by suspended actors (always zero by design).\n# TYPE hemera_idle_compute_millis gauge\nhemera_idle_compute_millis ${c.idle_compute_millis}\n"
+}
+fn doctor_text(root: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let lin = is_linux_target()
+    let win = is_windows_target()
+    let platform = if win { "windows" } else if lin { "linux" } else { "macos/other" }
+    let init = std.sys.Fs.exists(std.path.join(root, "meta"))?
+    let sock = std.sys.Fs.exists(socket_path(root))?
+    let addr = std.sys.Fs.exists(addr_file_path(root))?
+    let cg = lin && (std.sys.Fs.exists("/sys/fs/cgroup/cgroup.controllers")?)
+    let userns = lin && (std.sys.Fs.exists("/proc/self/ns/user")?)
+    let sandbox = if lin { std.sys.Fs.exists(sandbox_binary())? } else if win { std.sys.Fs.exists(sandbox_binary_win())? } else { false }
+    let profile = if lin { "process (namespaces+seccomp+rlimits+Landlock write-jail+cgroup when delegated; not hardened multi-tenancy)" } else if win && sandbox { "process (Windows Job Object: memory/process limits + kill-on-close; no filesystem jail, no restricted token)" } else { "compatibility mode: adapter processes run as plain child processes with NO kernel sandbox (not safe for untrusted code)" }
+    "root: $root\nplatform: $platform\ninitialized: $init\nsocket_present: $sock\ntcp_addr_present: $addr\ncgroup_v2: $cg\nuser_namespaces: $userns\nhemesandbox_present: $sandbox\nsecurity_profile: $profile\n"
+}
+
+fn is_mutation_method(method: str) -> bool {
+    method == "actor.create" || method == "actor.send" || method == "actor.send_batch"
+        || method == "actor.run" || method == "actor.resume" || method == "actor.suspend"
+        || method == "actor.delete" || method == "actors.create_batch"
+        || method == "actors.send_batch" || method == "actors.run_batch"
+        || method == "actors.tick" || method == "actor.timer.set"
+        || method == "actor.deadletter" || method == "actor.outbox.clear"
+        || method == "actor.dlq.clear"
+}
+
+fn replicate_request(root: str, method: str, wire: str) needs { std.sys.Fs } {
+    if !is_mutation_method(method) {
+        return
+    }
+    let has = try { std.sys.Fs.exists(std.path.join(root, "replica.addr"))? } catch { _ => false }
+    if !has {
+        return
+    }
+    let _ = try { store_append_replica(root, "${wire}\n")?; false } catch { _ => true }
+}
+
+fn ha_write_allowed(root: str, method: str, is_replica: bool) -> bool needs { std.sys.Fs } {
+    if is_replica || !is_mutation_method(method) {
+        return true
+    }
+    let cfg = std.path.join(root, "ha.json")
+    let has_cfg = try { std.sys.Fs.exists(cfg)? } catch { _ => false }
+    if !has_cfg {
+        return true
+    }
+    let active = std.path.join(root, "leader.active")
+    try { std.sys.Fs.exists(active)? } catch { _ => false }
+}
+
+fn tick_timers(root: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let names = store_list_actor_names(root)?
+    let now = now_ns()
+    let fired: u64 = 0u64
+    for i in 0..names.len() {
+        let timers = try { store_load_timers(root, names[i])? } catch { _ => { continue } }
+        if timers.len() == 0u64 { continue }
+        let due: Vec<Timer> = Vec.new<Timer>()
+        let keep: Vec<Timer> = Vec.new<Timer>()
+        for t in timers {
+            let copy = Timer { id: t.id, due_ns: t.due_ns, kind: t.kind.clone(), payload: t.payload.clone() }
+            if copy.due_ns <= now {
+                due.push(copy)
+            } else {
+                keep.push(copy)
+            }
+        }
+        if due.len() == 0u64 { continue }
+        let m = try { store_load_meta(root, names[i])? } catch { _ => { continue } }
+        let seq0 = if m.next_seq > m.last_processed_seq { m.next_seq } else { m.last_processed_seq + 1u64 }
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(due.len() * 128u64 + 64u64)
+        let n: u64 = 0u64
+        for t in due {
+            let ev = ActorEvent { id: seq0 + n, seq: seq0 + n, kind: t.kind.clone(), payload: t.payload.clone(), created_ns: now }
+            out.push_bytes(std.json.encode(ev))
+            out.push_byte('\n')
+            n += 1u64
+        }
+        let text = out.to_str() catch { _ => { continue } }
+        m.next_seq = seq0 + n
+        m.updated_ns = now
+        let ok_meta = try { store_save_meta(root, names[i], m)?; true } catch { _ => false }
+        if !ok_meta { continue }
+        let ok_ev = try { store_append_events_text(root, names[i], text)?; true } catch { _ => false }
+        if !ok_ev { continue }
+        let _ = try { store_save_timers(root, names[i], keep)?; false } catch { _ => true }
+        fired += n
+    }
+    fired
+}
+
+fn load_jwks(root: str) -> Jwks needs { std.sys.Fs } {
+    let path = std.path.join(root, "auth.jwks.json")
+    let exists = try { std.sys.Fs.exists(path)? } catch { _ => false }
+    if !exists {
+        return Jwks {}
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+    let j = std.json.decode<Jwks>(text) catch { std.json.Bad { .. } => Jwks {} }
+    j
+}
+
+fn bigint_mod(move a: std.bigint.BigInt, move m: std.bigint.BigInt) -> std.bigint.BigInt {
+    let (_, r) = std.bigint.BigInt.div_rem(a, m) catch { std.DivByZero { .. } => { return std.bigint.BigInt.zero() } }
+    r
+}
+
+fn bigint_modpow(move base_in: std.bigint.BigInt, move exp_in: u64, move mod_in: std.bigint.BigInt) -> std.bigint.BigInt {
+    let base = base_in
+    let exp = exp_in
+    let modulus = mod_in
+    let result = std.bigint.BigInt.one()
+    while exp > 0u64 {
+        if (exp & 1u64) == 1u64 {
+            let prod = std.bigint.BigInt.mul(result.clone(), base.clone())
+            result = bigint_mod(prod, modulus.clone())
+        }
+        exp = exp >> 1u64
+        if exp > 0u64 {
+            let sq = std.bigint.BigInt.mul(base.clone(), base.clone())
+            base = bigint_mod(sq, modulus.clone())
+        }
+    }
+    result
+}
+
+fn verify_rs256_parts(hb: str, pb: str, sig: Vec<u8>, jwk: Jwk) -> bool {
+    let nbytes = b64url_decode(jwk.n)
+    let ebytes = b64url_decode(jwk.e)
+    if nbytes.len() < 128u64 || ebytes.len() == 0u64 || ebytes.len() > 8u64 {
+        return false
+    }
+    let nhex = std.enc.hex_str(nbytes)
+    let n = std.bigint.BigInt.parse_radix(nhex, 16u32) catch { std.Malformed { .. } => { return false } }
+    let k = (std.bigint.BigInt.bit_len(n.clone()) + 7u64) / 8u64
+    if sig.len() != k {
+        return false
+    }
+    let shex = std.enc.hex_str(sig)
+    let s = std.bigint.BigInt.parse_radix(shex, 16u32) catch { std.Malformed { .. } => { return false } }
+    if s >= n.clone() {
+        return false
+    }
+    let exp: u64 = 0u64
+    for b in ebytes {
+        exp = (exp << 8u64) | b.to_u64()
+    }
+    if exp == 0u64 {
+        return false
+    }
+    let m = bigint_modpow(s, exp, n.clone())
+    let mhex0 = std.bigint.BigInt.to_str_radix(m, 16u32)
+    let need = k * 2u64
+    if mhex0.len() > need {
+        return false
+    }
+    let mhex = mhex0
+    while mhex.len() < need {
+        mhex = "0${mhex}"
+    }
+    let mbytes = std.enc.hex_decode_vec(mhex) catch { std.Malformed { .. } => { return false } }
+    let ps_len = k - 3u64 - 19u64 - 32u64
+    if ps_len < 8u64 {
+        return false
+    }
+    let h = std.crypto.Sha256.new()
+    let msg = "${hb}.${pb}"
+    let mb = std.bytes.of_str(msg)
+    h.update(mb.view_of())
+    let dig = h.finish()
+    let em: Vec<u8> = Vec.new<u8>()
+    em.push(0u8)
+    em.push(1u8)
+    for i in 0..ps_len {
+        em.push(0xFFu8)
+    }
+    em.push(0u8)
+    let prefix: [u8; 19] = [0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20]
+    for p in prefix {
+        em.push(p)
+    }
+    for b in dig {
+        em.push(b)
+    }
+    if mbytes.len() != em.len() {
+        return false
+    }
+    for i in 0..em.len() {
+        if mbytes[i] != em[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn b64url_decode(s: str) -> Vec<u8> {
+    let out = std.enc.base64_decode_vec(s, std.enc.Base64.UrlNoPad) catch { _ => Vec.new<u8>() }
+    out
+}
+
+fn verify_oidc_token(root: str, token: str, cfg: OidcConfig) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    let parts = token.split(".")
+    if parts.len() != 3u64 {
+        return false
+    }
+    let hb = parts[0]
+    let pb = parts[1]
+    let sb = parts[2]
+    if hb.len() == 0u64 || pb.len() == 0u64 || sb.len() == 0u64 {
+        return false
+    }
+    let hbytes = b64url_decode(hb)
+    let pbytes = b64url_decode(pb)
+    let sbytes = b64url_decode(sb)
+    if hbytes.len() == 0u64 || pbytes.len() == 0u64 || sbytes.len() == 0u64 {
+        return false
+    }
+    let htext = std.bytes.Bytes.from_vec(hbytes).to_str() catch { _ => "" }
+    let ptext = std.bytes.Bytes.from_vec(pbytes).to_str() catch { _ => "" }
+    let hdr = std.json.decode<JwtHeader>(htext) catch { std.json.Bad { .. } => { return false } }
+    if hdr.alg != "EdDSA" && hdr.alg != "RS256" {
+        return false
+    }
+    let claims = std.json.decode<OidcClaims>(ptext) catch { std.json.Bad { .. } => { return false } }
+    if cfg.iss.len() > 0u64 && claims.iss != cfg.iss {
+        return false
+    }
+    if cfg.aud.len() > 0u64 && claims.aud != cfg.aud {
+        return false
+    }
+    let now_s = (std.time.wall_ns() / 1_000_000_000i64).to_u64()
+    if claims.exp > 0u64 && claims.exp <= now_s {
+        return false
+    }
+    if hdr.alg == "EdDSA" {
+        if sbytes.len() != 64u64 {
+            return false
+        }
+        let kb = std.enc.hex_decode_vec(cfg.public_key_hex) catch { std.Malformed { .. } => { return false } }
+        if kb.len() != 32u64 {
+            return false
+        }
+        let key: [u8; 32] = [0u8; 32]
+        for i in 0..32u64 {
+            key[i] = kb[i]
+        }
+        let msg = "${hb}.${pb}"
+        let msg_bytes = std.bytes.of_str(msg)
+        let check = std.crypto.ed25519_verify_bytes(key, msg_bytes.view_of(), sbytes)
+        if check is .Valid {
+            return true
+        }
+        return false
+    }
+    if hdr.alg == "RS256" {
+        let jwks = load_jwks(root)
+        for i in 0..jwks.keys.len() {
+            let k = jwks.keys[i]
+            if k.kty == "RSA" && (k.alg == "" || k.alg == "RS256") && (hdr.kid == "" || k.kid == "" || k.kid == hdr.kid) {
+                if verify_rs256_parts(hb, pb, sbytes.clone(), k) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    false
+}
+
+fn auth_allowed(root: str, token: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let tpath = std.path.join(root, "auth.token")
+    let has_static = try { std.sys.Fs.exists(tpath)? } catch { _ => false }
+    if has_static {
+        let expected = try { std.sys.Fs.read_text(tpath)? } catch { _ => "" }
+        let exp = expected.trim()
+        if exp.len() > 0u64 && token == exp {
+            return true
+        }
+    }
+    let opath = std.path.join(root, "auth.oidc.json")
+    let has_oidc = try { std.sys.Fs.exists(opath)? } catch { _ => false }
+    if has_oidc {
+        let otext = try { std.sys.Fs.read_text(opath)? } catch { _ => "" }
+        let cfg = std.json.decode<OidcConfig>(otext) catch { std.json.Bad { .. } => OidcConfig {} }
+        if token.len() > 0u64 && (cfg.public_key_hex.len() > 0u64 || cfg.jwks_uri.len() > 0u64) && verify_oidc_token(root, token, cfg) {
+            return true
+        }
+    }
+    !has_static && !has_oidc
+}
+
+fn dispatch(root: str, req: RpcRequest, allow_trusted: bool) -> RpcResponse needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc } {
+    let id = req.id
+    let want_json = req.flag == "json"
+    if !auth_allowed(root, req.auth) {
+        return err_resp(id, "E_AUTH", "invalid or missing auth token")
+    }
+    if !ha_write_allowed(root, req.method, req.replica == "1") {
+        return err_resp(id, "E_NOT_LEADER", "node is standby: mutation requires the leader lease")
+    }
+    // Durable timers: fire due timers into actor mailboxes on every RPC (and via
+    // `actors.tick` / `hemera tick` when idle).
+    let _ = try { tick_timers(root)?; 0u64 } catch { _ => 0u64 }
+    // Path safety: every actor-scoped method except create/list must carry a
+    // syntactically valid actor name (no path separators or traversal).
+    if req.method.starts_with("actor.") && req.method != "actor.create" && req.method != "actor.list" {
+        if !valid_name(req.name) {
+            return err_resp(id, "E_NAME", "invalid actor name")
+        }
+    }
+    if req.method == "ping" {
+        return ok_resp(id, "pong")
+    }
+    if req.method == "actor.create" {
+        let m: Manifest = Manifest {}
+        if req.manifest.len() > 0u64 {
+            m = try { std.json.decode<Manifest>(req.manifest)? } catch { std.json.Bad { .. } => { return err_resp(id, "E_MANIFEST", "manifest is not valid JSON for the Hemera schema") } }
+        }
+        if m.name.len() == 0u64 { m.name = req.name.clone() }
+        if req.name.len() > 0u64 && m.name != req.name {
+            return err_resp(id, "E_MANIFEST", "manifest name does not match the actor name argument")
+        }
+        if !valid_name(m.name) {
+            return err_resp(id, "E_NAME", "invalid actor name (use 1-64 chars of A-Z a-z 0-9 _ - .)")
+        }
+        let is_builtin = m.adapter == "builtin:notes" || m.adapter == "builtin:counter" || m.adapter == "builtin:echo"
+        let is_process = m.adapter == "process" && m.command.len() > 0u64
+        if !is_builtin && !is_process {
+            return err_resp(id, "E_ADAPTER", "adapter must be builtin:notes, builtin:counter, builtin:echo, or process with a command")
+        }
+        let is_inproc = req.flag == "inproc"
+        if is_inproc && !allow_trusted {
+            return err_resp(id, "E_TRUSTED", "in-process actors require the daemon flag --allow-trusted")
+        }
+        let created = try { store_create_actor(root, m)? } catch {
+            StoreDuplicate { .. } => { return err_resp(id, "E_EXISTS", "actor already exists") },
+            StoreInvalid { message } => { return err_resp(id, "E_MANIFEST", message) },
+            std.sys.IoError { .. } => { return err_resp(id, "E_IO", "could not persist actor metadata") },
+            std.json.Bad { .. } => { return err_resp(id, "E_IO", "could not encode actor metadata") },
+        }
+        let v = try { actor_view(root, created.clone())? } catch { _ => { return ok_resp(id, "created ${created.name}") } }
+        return ok_resp(id, if want_json { std.json.encode(v) } else { "created actor ${v.name} (id ${v.id}, status ${v.status})\n" })
+    }
+    if req.method == "actor.list" {
+        let names = try { store_list_actor_names(root)? } catch { std.sys.IoError { .. } => { return err_resp(id, "E_IO", "cannot list actors") } }
+        let views: Vec<ActorView> = Vec.new<ActorView>()
+        for i in 0..names.len() {
+            let m = try { store_load_meta(root, names[i])? } catch { _ => { continue } }
+            let v = try { actor_view(root, m)? } catch { _ => { continue } }
+            views.push(v)
+        }
+        if want_json {
+            return ok_resp(id, std.json.encode(views))
+        }
+        if views.len() == 0u64 {
+            return ok_resp(id, "no actors registered")
+        }
+        let text: str = "NAME\tADAPTER\tSTATUS\tGEN\tPENDING\tEVENTS\tBYTES\n"
+        for i in 0..views.len() {
+            let v = views[i]
+            text.push("${v.name}\t${v.adapter}\t${v.status}\t${v.generation}\t${v.pending_events}\t${v.events_processed}\t${v.state_bytes}\n")
+        }
+        return ok_resp(id, text)
+    }
+    if req.method == "actor.inspect" {
+        let m = try { store_load_meta(root, req.name)? } catch {
+            std.sys.IoError { .. } => { return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}") },
+            _ => { return err_resp(id, "E_IO", "could not read actor metadata") },
+        }
+        let v = try { actor_view(root, m)? } catch { _ => { return err_resp(id, "E_IO", "could not read actor state") } }
+        return ok_resp(id, if want_json { std.json.encode(v) } else { view_text(v) })
+    }
+    if req.method == "actor.send" {
+        let m = try { store_load_meta(root, req.name)? } catch { _ => { return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}") } }
+        // Sequence allocation: persist next_seq in the meta snapshot BEFORE
+        // appending the event (crash before append leaves a harmless gap, never
+        // a reused sequence). No mailbox scan is needed on the send path.
+        let seq = if m.next_seq > m.last_processed_seq { m.next_seq } else { m.last_processed_seq + 1u64 }
+        m.next_seq = seq + 1u64
+        m.updated_ns = now_ns()
+        try { store_save_meta(root, req.name, m)? } catch { _ => { return err_resp(id, "E_IO", "could not persist actor record") } }
+        let ev = ActorEvent { id: seq, seq: seq, kind: req.kind.clone(), payload: req.payload.clone(), created_ns: now_ns() }
+        try { store_append_event(root, req.name, ev.clone())? } catch { _ => { return err_resp(id, "E_IO", "could not persist event") } }
+        let text = if want_json { std.json.encode(ev) } else { "queued event seq=$seq kind=${req.kind}" }
+        return ok_resp(id, text)
+    }
+    if req.method == "actor.send_batch" {
+        let m = try { store_load_meta(root, req.name)? } catch { _ => { return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}") } }
+        let seq = if m.next_seq > m.last_processed_seq { m.next_seq } else { m.last_processed_seq + 1u64 }
+        let now0 = now_ns()
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.payload.len() * 2u64 + 1024u64)
+        let count: u64 = 0u64
+        let first_seq = seq
+        for raw in req.payload.split("\n") {
+            let line = raw.trim()
+            if line.len() == 0u64 { continue }
+            let tab = line.find("\t") ?? std.u64.MAX
+            let kind = if tab < line.len() { line[0u64..tab].clone() } else { line.clone() }
+            let payload = if tab < line.len() { line[tab + 1u64..line.len()].clone() } else { "".clone() }
+            let ev = ActorEvent { id: seq, seq: seq, kind: kind, payload: payload, created_ns: now0 }
+            let enc = std.json.encode(ev)
+            out.push_bytes(enc)
+            out.push_byte('\n')
+            seq += 1u64
+            count += 1u64
+        }
+        if count > 0u64 {
+            // Persist next_seq before appending events (gap on crash, never reuse).
+            m.next_seq = seq
+            m.updated_ns = now_ns()
+            try { store_save_meta(root, req.name, m)? } catch { _ => { return err_resp(id, "E_IO", "could not persist actor record") } }
+            let text = try { out.to_str()? } catch { _ => { return err_resp(id, "E_IO", "could not encode events") } }
+            try { store_append_events_text(root, req.name, text)? } catch { _ => { return err_resp(id, "E_IO", "could not persist events") } }
+        }
+        let res = if want_json { "{\"queued\":$count,\"first_seq\":$first_seq}" } else { "queued $count events (first_seq=$first_seq)" }
+        return ok_resp(id, res)
+    }
+    if req.method == "actors.create_batch" {
+        let prefix = if req.name.len() > 0u64 { req.name.clone() } else { "a".clone() }
+        let adapter = if req.kind.len() > 0u64 { req.kind.clone() } else { "builtin:notes".clone() }
+        let count = std.num.parse_u64(req.payload) ?? 0u64
+        let is_builtin = adapter == "builtin:notes" || adapter == "builtin:counter" || adapter == "builtin:echo"
+        if !is_builtin {
+            return err_resp(id, "E_ADAPTER", "batch create supports builtin adapters only")
+        }
+        if count == 0u64 || count > 100_000u64 {
+            return err_resp(id, "E_MANIFEST", "count must be between 1 and 100000")
+        }
+        if !valid_name("${prefix}0") || prefix.len() > 48u64 {
+            return err_resp(id, "E_NAME", "invalid actor name prefix")
+        }
+        let created = try { store_create_actor_batch(root, prefix, adapter, count)? } catch {
+            std.sys.IoError { .. } => { return err_resp(id, "E_IO", "could not persist actor metadata") },
+        }
+        if want_json {
+            return ok_resp(id, "{\"created\":${created},\"prefix\":\"${prefix}\",\"adapter\":\"${adapter}\"}")
+        }
+        return ok_resp(id, "created ${created} actors (${prefix}0..${prefix}${count - 1u64}) with adapter ${adapter}\n")
+    }
+    if req.method == "actors.send_batch" {
+        let names: Vec<str> = Vec.new<str>()
+        let bodies: Vec<str> = Vec.new<str>()
+        let counts: Vec<u64> = Vec.new<u64>()
+        let bases: Vec<u64> = Vec.new<u64>()
+        let now0 = now_ns()
+        for raw in req.payload.split("\n") {
+            let line = raw.trim()
+            if line.len() == 0u64 { continue }
+            let t1 = line.find("\t") ?? std.u64.MAX
+            if t1 >= line.len() { continue }
+            let aname = line[0u64..t1].clone()
+            let rest = line[t1 + 1u64..line.len()]
+            let t2 = rest.find("\t") ?? std.u64.MAX
+            let kind = if t2 < rest.len() { rest[0u64..t2].clone() } else { rest.clone() }
+            let payload = if t2 < rest.len() { rest[t2 + 1u64..rest.len()].clone() } else { "".clone() }
+            let idx = names.len()
+            for j in 0..names.len() {
+                if names[j] == aname {
+                    idx = j
+                    break
+                }
+            }
+            if idx >= names.len() {
+                let loaded = try { store_load_meta(root, aname)? } catch { _ => { continue } }
+                let base = if loaded.next_seq > loaded.last_processed_seq { loaded.next_seq } else { loaded.last_processed_seq + 1u64 }
+                names.push(aname.clone())
+                bodies.push("".clone())
+                counts.push(0u64)
+                bases.push(base)
+            }
+            let seq = bases[idx] + counts[idx]
+            let ev = ActorEvent { id: seq, seq: seq, kind: kind, payload: payload, created_ns: now0 }
+            bodies[idx].push("${std.json.encode(ev)}\n")
+            counts[idx] += 1u64
+        }
+        let total: u64 = 0u64
+        let touched: u64 = 0u64
+        for i in 0..names.len() {
+            if counts[i] == 0u64 { continue }
+            let m = try { store_load_meta(root, names[i])? } catch { _ => { continue } }
+            m.next_seq = bases[i] + counts[i]
+            m.updated_ns = now_ns()
+            try { store_save_meta(root, names[i], m)? } catch { _ => { continue } }
+            try { store_append_events_text(root, names[i], bodies[i])? } catch { _ => { continue } }
+            total += counts[i]
+            touched += 1u64
+        }
+        if want_json {
+            return ok_resp(id, "{\"queued\":${total},\"actors\":${touched}}")
+        }
+        return ok_resp(id, "queued $total events across $touched actors")
+    }
+
+    if req.method == "actors.run_batch" {
+        let names: Vec<str> = Vec.new<str>()
+        if req.name == "*" {
+            let all = try { store_list_actor_names(root)? } catch { _ => { return err_resp(id, "E_IO", "cannot list actors") } }
+            for i in 0..all.len() {
+                names.push(all[i].clone())
+            }
+        } else {
+            for line in req.payload.split("\n") {
+                let l = line.trim()
+                if l.len() > 0u64 {
+                    names.push(l.clone())
+                }
+            }
+        }
+        let results: Vec<RunResult> = Vec.new<RunResult>()
+        let errored: u64 = 0u64
+        for i in 0..names.len() {
+            let res = run_actor(root, names[i]) catch { _ => { continue } }
+            if res.status == "ERROR" {
+                errored += 1u64
+            } else {
+                results.push(res)
+            }
+        }
+        if want_json {
+            return ok_resp(id, std.json.encode(results))
+        }
+        let total_processed: u64 = 0u64
+        let ran: u64 = 0u64
+        for i in 0..results.len() {
+            total_processed += results[i].processed
+            if results[i].processed > 0u64 {
+                ran += 1u64
+            }
+        }
+        return ok_resp(id, "checked ${names.len()} actors: ${ran} had work, $total_processed events processed, $errored failed")
+    }
+    if req.method == "admin.gc" {
+        let (removed, total) = store_gc_blobs(root)
+        if want_json {
+            return ok_resp(id, "{\"removed\":${removed},\"total_before\":${total}}")
+        }
+        return ok_resp(id, "blob gc: removed $removed of $total state blob(s)")
+    }
+    if req.method == "replication.status" {
+        let addr_file = std.path.join(root, "replica.addr")
+        let has = try { std.sys.Fs.exists(addr_file)? } catch { _ => false }
+        let target = if has { (try { std.sys.Fs.read_text(addr_file)? } catch { _ => "" }).trim().clone() } else { "" }
+        let log_size = try { std.sys.Fs.stat(std.path.join(root, "repl.log"))?.len } catch { _ => 0u64 }
+        let ack_text = try { std.sys.Fs.read_text(std.path.join(root, "repl.ack"))? } catch { _ => "" }
+        let acked = std.num.parse_u64(ack_text.trim()) ?? 0u64
+        let pending = if log_size > acked { log_size - acked } else { 0u64 }
+        let has_ha = try { std.sys.Fs.exists(std.path.join(root, "ha.json"))? } catch { _ => false }
+        let leader = try { std.sys.Fs.exists(std.path.join(root, "leader.active"))? } catch { _ => false }
+        if want_json {
+            return ok_resp(id, "{\"enabled\":${has},\"target\":${std.json.encode(target)},\"log_bytes\":${log_size},\"acked_bytes\":${acked},\"pending_bytes\":${pending},\"ha\":${has_ha},\"leader\":${leader}}")
+        }
+        if !has {
+            return ok_resp(id, "replication: disabled (write <root>/replica.addr with the standby root path); ha=$has_ha leader=$leader")
+        }
+        return ok_resp(id, "replication: enabled target=$target log=$log_size acked=$acked pending=$pending ha=$has_ha leader=$leader")
+    }
+    if req.method == "actors.tick" {
+        let fired = try { tick_timers(root)? } catch { _ => { return err_resp(id, "E_IO", "timer tick failed") } }
+        if want_json {
+            return ok_resp(id, "{\"fired\":${fired}}")
+        }
+        return ok_resp(id, "fired $fired timer event(s)")
+    }
+    if req.method == "actor.timer.set" {
+        let m = try { store_load_meta(root, req.name)? } catch { _ => { return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}") } }
+        let delay = std.num.parse_u64(req.manifest) ?? 0u64
+        let timers = try { store_load_timers(root, req.name)? } catch { _ => { Vec.new<Timer>() } }
+        let now = now_ns()
+        let due = if delay == 0u64 { now } else { now + delay * 1_000_000u64 }
+        let kind = if req.kind.len() > 0u64 { req.kind.clone() } else { "timer".clone() }
+        let t = Timer { id: now, due_ns: due, kind: kind, payload: req.payload.clone() }
+        timers.push(Timer { id: t.id, due_ns: t.due_ns, kind: t.kind.clone(), payload: t.payload.clone() })
+        try { store_save_timers(root, req.name, timers)? } catch { _ => { return err_resp(id, "E_IO", "could not persist timer") } }
+        let _ = m
+        if want_json {
+            return ok_resp(id, std.json.encode(t))
+        }
+        return ok_resp(id, "scheduled timer id=${t.id} due_ns=${t.due_ns} kind=${t.kind}")
+    }
+    if req.method == "actor.timer.list" {
+        let timers = try { store_load_timers(root, req.name)? } catch { _ => { Vec.new<Timer>() } }
+        if want_json {
+            return ok_resp(id, std.json.encode(timers))
+        }
+        let text: str = ""
+        for i in 0..timers.len() {
+            text.push("id=${timers[i].id}\tdue_ns=${timers[i].due_ns}\tkind=${timers[i].kind}\tpayload=${timers[i].payload}\n")
+        }
+        if text.len() == 0u64 { return ok_resp(id, "no timers") }
+        return ok_resp(id, text)
+    }
+    if req.method == "actor.outbox" {
+        if !(try { store_actor_exists(root, req.name)? } catch { _ => { false } }) {
+            return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}")
+        }
+        let entries = try { store_load_outbox(root, req.name)? } catch { _ => { Vec.new<OutboxEntry>() } }
+        if want_json {
+            return ok_resp(id, std.json.encode(entries))
+        }
+        let text: str = ""
+        for i in 0..entries.len() {
+            text.push("id=${entries[i].id}\tevent_seq=${entries[i].event_seq}\tpayload=${entries[i].payload}\n")
+        }
+        if text.len() == 0u64 { return ok_resp(id, "outbox empty") }
+        return ok_resp(id, text)
+    }
+    if req.method == "actor.outbox.clear" {
+        try { store_clear_outbox(root, req.name)? } catch { _ => { return err_resp(id, "E_IO", "could not clear outbox") } }
+        return ok_resp(id, "cleared outbox for ${req.name}")
+    }
+    if req.method == "actor.dlq" {
+        if !(try { store_actor_exists(root, req.name)? } catch { _ => { false } }) {
+            return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}")
+        }
+        let entries = try { store_load_dlq(root, req.name)? } catch { _ => { Vec.new<DeadLetter>() } }
+        if want_json {
+            return ok_resp(id, std.json.encode(entries))
+        }
+        let text: str = ""
+        for i in 0..entries.len() {
+            text.push("seq=${entries[i].seq}\tkind=${entries[i].kind}\terror=${entries[i].error}\tpayload=${entries[i].payload}\n")
+        }
+        if text.len() == 0u64 { return ok_resp(id, "dead-letter queue empty") }
+        return ok_resp(id, text)
+    }
+    if req.method == "actor.dlq.clear" {
+        try { store_clear_dlq(root, req.name)? } catch { _ => { return err_resp(id, "E_IO", "could not clear dead-letter queue") } }
+        return ok_resp(id, "cleared dead-letter queue for ${req.name}")
+    }
+    if req.method == "actor.deadletter" {
+        let m = try { store_load_meta(root, req.name)? } catch { _ => { return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}") } }
+        if m.last_processed_seq + 1u64 >= m.next_seq {
+            if want_json { return ok_resp(id, "{\"dead_lettered\":0}") }
+            return ok_resp(id, "dead-lettered 0 pending event(s)")
+        }
+        let mb = try { store_load_mailbox(root, req.name)? } catch { _ => { return err_resp(id, "E_IO", "could not load mailbox") } }
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+        let now = now_ns()
+        let moved: u64 = 0u64
+        let max_seq: u64 = m.last_processed_seq
+        let errtext = if m.last_error.len() > 0u64 { m.last_error.clone() } else { "dead-lettered".clone() }
+        for ev in mb {
+            if ev.seq > m.last_processed_seq {
+                let dl = DeadLetter { seq: ev.seq, kind: ev.kind.clone(), payload: ev.payload.clone(), error: errtext.clone(), failed_ns: now }
+                out.push_bytes(std.json.encode(dl))
+                out.push_byte('\n')
+                moved += 1u64
+                if ev.seq > max_seq { max_seq = ev.seq }
+            }
+        }
+        if moved == 0u64 {
+            if want_json { return ok_resp(id, "{\"dead_lettered\":0}") }
+            return ok_resp(id, "dead-lettered 0 pending event(s)")
+        }
+        let text = out.to_str() catch { _ => { return err_resp(id, "E_IO", "could not encode dead letters") } }
+        try { store_append_dlq(root, req.name, text)? } catch { _ => { return err_resp(id, "E_IO", "could not persist dead letters") } }
+        m.last_processed_seq = max_seq
+        if m.next_seq <= m.last_processed_seq { m.next_seq = m.last_processed_seq + 1u64 }
+        m.last_error = "".clone()
+        m.status = "SUSPENDED".clone()
+        m.updated_ns = now
+        let committed = try { store_commit(root, req.name, m)? } catch { _ => { return err_resp(id, "E_IO", "could not commit dead-letter state") } }
+        let _ = try { store_snapshot_fast(root, req.name, committed)?; false } catch { _ => true }
+        if want_json { return ok_resp(id, "{\"dead_lettered\":${moved}}") }
+        return ok_resp(id, "dead-lettered $moved pending event(s)")
+    }
+    if req.method == "actor.run" || req.method == "actor.resume" {
+        if !(try { store_actor_exists(root, req.name)? } catch { _ => { false } }) {
+            return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}")
+        }
+        let res = try { run_actor(root, req.name)? } catch {
+            std.sys.IoError { .. } => { let _ = try { recover_actors(root)? } catch { _ => 0u64 }; return err_resp(id, "E_IO", "storage error while running actor") },
+            std.Malformed { .. } => { let _ = try { recover_actors(root)? } catch { _ => 0u64 }; return err_resp(id, "E_IO", "malformed state or mailbox data") },
+            std.json.Bad { .. } => { let _ = try { recover_actors(root)? } catch { _ => 0u64 }; return err_resp(id, "E_IO", "corrupt JSON in actor state or mailbox") },
+        }
+        if res.status == "ERROR" {
+            return err_resp(id, "E_ADAPTER", res.error)
+        }
+        return ok_resp(id, if want_json { std.json.encode(res) } else { run_result_text(res) })
+    }
+    if req.method == "actor.suspend" {
+        let m = try { store_load_meta(root, req.name)? } catch { _ => { return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}") } }
+        if m.status != "SUSPENDED" {
+            m.status = "SUSPENDED".clone()
+            m.updated_ns = now_ns()
+            try { store_save_meta(root, req.name, m)? } catch { _ => { return err_resp(id, "E_IO", "could not persist actor record") } }
+        }
+        let pend = try { pending_events(root, req.name, m)? } catch { _ => { 0u64 } }
+        return ok_resp(id, if want_json { "{\"name\":\"${req.name}\",\"status\":\"SUSPENDED\",\"pending_events\":$pend}" } else { "actor ${req.name} is SUSPENDED (pending_events=$pend, compute=0)" })
+    }
+    if req.method == "actor.delete" {
+        if !(try { store_actor_exists(root, req.name)? } catch { _ => { false } }) {
+            return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}")
+        }
+        try { store_delete_actor(root, req.name)? } catch { _ => { return err_resp(id, "E_IO", "could not delete actor") } }
+        return ok_resp(id, "deleted ${req.name}")
+    }
+    if req.method == "workers.list" {
+        let names = try { store_list_actor_names(root)? } catch { _ => { Vec.new<str>() } }
+        let busy: Vec<str> = Vec.new<str>()
+        for i in 0..names.len() {
+            let m = try { store_load_meta(root, names[i])? } catch { _ => { continue } }
+            if m.status == "RUNNING" { busy.push(m.name.clone()) }
+        }
+        if want_json {
+            let text = "{\"registered_actors\":${names.len()},\"active_cells\":["
+            for i in 0..busy.len() {
+                if i > 0u64 { text.push(",") }
+                text.push("\"${busy[i]}\"")
+            }
+            text.push("]}")
+            return ok_resp(id, text)
+        }
+        let win_helper = if is_windows_target() { try { std.sys.Fs.exists(sandbox_binary_win())? } catch { _ => false } } else { false }
+        let class_desc = if is_linux_target() { "process (namespaces + seccomp + rlimits + Landlock write-jail + cgroup v2 when delegated; no filesystem read jail)" } else if win_helper { "process (Windows Job Object: memory/process limits + kill-on-close; no filesystem jail)" } else if is_windows_target() { "process (compatibility mode: NO kernel sandbox on Windows)" } else { "process (compatibility mode: NO kernel sandbox on macOS/other)" }
+        if busy.len() == 0u64 {
+            return ok_resp(id, "workers: 0 active cells (actors registered: ${names.len()}; all idle)\ncell class: $class_desc\n")
+        }
+        let text = "workers: ${busy.len()} active cells\n"
+        for i in 0..busy.len() {
+            text.push("  cell\tprocess\t${busy[i]}\n")
+        }
+        text.push("cell class: $class_desc\n")
+        return ok_resp(id, text)
+    }
+    if req.method == "metrics" {
+        let counts = try { metrics_counts(root)? } catch { _ => { return err_resp(id, "E_IO", "could not compute metrics") } }
+        if want_json {
+            return ok_resp(id, std.json.encode(counts))
+        }
+        return ok_resp(id, metrics_text(counts))
+    }
+    if req.method == "doctor" {
+        let text = try { doctor_text(root)? } catch { _ => { return err_resp(id, "E_IO", "doctor failed") } }
+        return ok_resp(id, if want_json { "{\"ok\":true,\"root\":\"$root\"}" } else { text })
+    }
+    err_resp(id, "E_UNKNOWN_METHOD", "unknown method: ${req.method}")
+}
+
+fn read_conn_line(conn: std.os.Fd) -> str needs { std.os.Libc, std.sys.Clock } fails { CliError } {
+    let acc: std.bytes.Bytes = std.bytes.Bytes.new()
+    let buf: [u8; 4096] = [0u8; 4096]
+    let start: u64 = 0u64
+    let first_done = false
+    let chunks: u64 = 0u64
+    let expected_bytes: u64 = 0u64
+    let got_chunks: u64 = 0u64
+    let decoded: Vec<u8> = Vec.new<u8>()
+    let idle_waits: u64 = 0u64
+    loop {
+        let scan = true
+        while scan {
+            let nl = std.u64.MAX
+            let n = acc.len()
+            let i = start
+            while i < n {
+                if acc.byte(i) == '\n' {
+                    nl = i
+                    break
+                }
+                i += 1u64
+            }
+            if nl >= n {
+                scan = false
+                continue
+            }
+            let line = try { acc.to_str_range(start, nl)? } catch { _ => fail CliError { message: "request is not UTF-8" } }
+            start = nl + 1u64
+            if !first_done {
+                first_done = true
+                if line.starts_with("__HEMERA_CHUNKED__ ") {
+                    let parts = line.split(" ")
+                    if parts.len() < 3u64 { fail CliError { message: "malformed chunked request" } }
+                    chunks = std.num.parse_u64(parts[1]) ?? 0u64
+                    expected_bytes = std.num.parse_u64(parts[2]) ?? 0u64
+                    if chunks == 0u64 || chunks > 100_000u64 || expected_bytes > 268_435_456u64 {
+                        fail CliError { message: "invalid chunked request header" }
+                    }
+                } else {
+                    return line
+                }
+            } else {
+                let ltrim = line.trim()
+                let dec: Vec<u8> = try { std.enc.base64_decode_vec(ltrim, std.enc.Base64.Standard)? } catch { _ => fail CliError { message: "malformed request chunk" } }
+                for b in dec {
+                    decoded.push(b)
+                }
+                got_chunks += 1u64
+                if got_chunks >= chunks {
+                    let bytes = std.bytes.Bytes.from_vec(move decoded)
+                    let text = try { bytes.to_str()? } catch { _ => fail CliError { message: "request is not UTF-8" } }
+                    return text
+                }
+            }
+        }
+        if acc.len() > 357_913_941u64 { fail CliError { message: "request too large" } }
+        let av: u64 = 0u64
+        let n = try {
+            av = 0u64
+            std.os.read(conn, mut buf)?
+        } catch {
+            std.os.Errno { code } => {
+                if code == std.os.EAGAIN {
+                    av = 1u64
+                    0u64
+                } else {
+                    fail CliError { message: "socket read failed" }
+                }
+            },
+        }
+        if av == 1u64 || (n == 0u64 && acc.len() == 0u64 && idle_waits < 100u64) {
+            if idle_waits >= 100u64 {
+                fail CliError { message: "client sent no request within 200 ms" }
+            }
+            idle_waits += 1u64
+            std.sys.Clock.sleep(std.time.millis(2i64))
+            continue
+        }
+        if n == 0u64 { break }
+        idle_waits = 0u64
+        for i in 0..n {
+            acc.push_byte(buf[i])
+        }
+    }
+    if !first_done { fail CliError { message: "client sent no request" } }
+    fail CliError { message: "incomplete chunked request" }
+}
+
+/// Streamed RPC replies: small replies stay a single JSON line; replies above
+/// 256 KiB are sent as a header line plus base64 chunk lines (48 KiB raw each),
+/// which removes the single-line size limit and lets clients reassemble.
+fn send_rpc_unix(conn: std.os.Fd, text: str) needs { std.os.Libc } {
+    if text.len() <= 262_144u64 {
+        let _ = try { std.os.write_all(conn, "${text}\n")?; false } catch { _ => true }
+        return
+    }
+    let data = std.bytes.of_str(text)
+    let total = data.len()
+    let chunk = 49_152u64
+    let chunks = (total + chunk - 1u64) / chunk
+    let _ = try { std.os.write_all(conn, "__HEMERA_CHUNKED__ ${chunks} ${total}\n")?; false } catch { _ => true }
+    let off = 0u64
+    while off < total {
+        let end = if off + chunk < total { off + chunk } else { total }
+        let slice = data.view_range(off, end)
+        let enc = std.enc.base64_str(slice, std.enc.Base64.Standard)
+        let _ = try { std.os.write_all(conn, "${enc}\n")?; false } catch { _ => true }
+        off = end
+    }
+}
+
+fn send_rpc_tcp(conn: std.os.Fd, text: str) needs { std.sys.Net } {
+    if text.len() <= 262_144u64 {
+        let _ = try { std.sys.Net.send(conn, "${text}\n")?; false } catch { std.sys.IoError { .. } => true }
+        return
+    }
+    let data = std.bytes.of_str(text)
+    let total = data.len()
+    let chunk = 49_152u64
+    let chunks = (total + chunk - 1u64) / chunk
+    let _ = try { std.sys.Net.send(conn, "__HEMERA_CHUNKED__ ${chunks} ${total}\n")?; false } catch { std.sys.IoError { .. } => true }
+    let off = 0u64
+    while off < total {
+        let end = if off + chunk < total { off + chunk } else { total }
+        let slice = data.view_range(off, end)
+        let enc = std.enc.base64_str(slice, std.enc.Base64.Standard)
+        let _ = try { std.sys.Net.send(conn, "${enc}\n")?; false } catch { std.sys.IoError { .. } => true }
+        off = end
+    }
+}
+
+fn send_all_tcp(conn: std.os.Fd, text: str) needs { std.sys.Net } {
+    let _ = try { std.sys.Net.send(conn, text)?; false } catch { std.sys.IoError { .. } => true }
+}
+
+fn read_conn_line_tcp(conn: std.os.Fd) -> str needs { std.sys.Net } fails { CliError } {
+    let acc: std.bytes.Bytes = std.bytes.Bytes.new()
+    let start: u64 = 0u64
+    let first_done = false
+    let chunks: u64 = 0u64
+    let expected_bytes: u64 = 0u64
+    let got_chunks: u64 = 0u64
+    let decoded: Vec<u8> = Vec.new<u8>()
+    loop {
+        let scan = true
+        while scan {
+            let nl = std.u64.MAX
+            let n = acc.len()
+            let i = start
+            while i < n {
+                if acc.byte(i) == '\n' {
+                    nl = i
+                    break
+                }
+                i += 1u64
+            }
+            if nl >= n {
+                scan = false
+                continue
+            }
+            let line = try { acc.to_str_range(start, nl)? } catch { _ => fail CliError { message: "request is not UTF-8" } }
+            start = nl + 1u64
+            if !first_done {
+                first_done = true
+                if line.starts_with("__HEMERA_CHUNKED__ ") {
+                    let parts = line.split(" ")
+                    if parts.len() < 3u64 { fail CliError { message: "malformed chunked request" } }
+                    chunks = std.num.parse_u64(parts[1]) ?? 0u64
+                    expected_bytes = std.num.parse_u64(parts[2]) ?? 0u64
+                    if chunks == 0u64 || chunks > 100_000u64 || expected_bytes > 268_435_456u64 {
+                        fail CliError { message: "invalid chunked request header" }
+                    }
+                } else {
+                    return line
+                }
+            } else {
+                let ltrim = line.trim()
+                let dec: Vec<u8> = try { std.enc.base64_decode_vec(ltrim, std.enc.Base64.Standard)? } catch { _ => fail CliError { message: "malformed request chunk" } }
+                for b in dec {
+                    decoded.push(b)
+                }
+                got_chunks += 1u64
+                if got_chunks >= chunks {
+                    let bytes = std.bytes.Bytes.from_vec(move decoded)
+                    let text = try { bytes.to_str()? } catch { _ => fail CliError { message: "request is not UTF-8" } }
+                    return text
+                }
+            }
+        }
+        if acc.len() > 357_913_941u64 { fail CliError { message: "request too large" } }
+        let n = try { std.sys.Net.recv_upto(conn, mut acc, 65536u64)? } catch { std.sys.IoError { .. } => fail CliError { message: "socket read failed" } }
+        if n == 0u64 { break }
+    }
+    if !first_done { fail CliError { message: "client sent no request" } }
+    fail CliError { message: "incomplete chunked request" }
+}
+
+fn handle_conn_win(root: str, conn: std.os.Fd, allow_trusted: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Net, std.os.Libc } {
+    let line = read_conn_line_tcp(conn) catch { e => {
+        let resp = err_resp(0u64, "E_BAD_REQUEST", e.message)
+        send_all_tcp(conn, "${std.json.encode(resp)}\n")
+        return
+    } }
+    let req = std.json.decode<RpcRequest>(line) catch { std.json.Bad { .. } => {
+        let resp = err_resp(0u64, "E_BAD_REQUEST", "request is not valid JSON for the Hemera RPC schema")
+        send_all_tcp(conn, "${std.json.encode(resp)}\n")
+        return
+    } }
+    let expected = match read_addr_file(root) {
+        .Some(info) => info.1,
+        .None => "".clone(),
+    }
+    if expected.len() == 0u64 || req.token != expected {
+        let resp = err_resp(req.id, "E_AUTH", "invalid or missing local transport token")
+        send_all_tcp(conn, "${std.json.encode(resp)}\n")
+        return
+    }
+    let req_wire = std.json.encode(req)
+    let mname = req.method.clone()
+    let resp = dispatch(root, req, allow_trusted)
+    if resp.ok {
+        replicate_request(root, mname, req_wire)
+    }
+    send_rpc_tcp(conn, std.json.encode(resp))
+}
+fn handle_conn(root: str, conn: std.os.Fd, allow_trusted: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc, std.sys.Net } {
+    if is_windows_target() {
+        handle_conn_win(root, conn, allow_trusted)
+        return
+    }
+    // Only processes running as the daemon owner may issue requests on the UDS.
+    let peer_ok = try { std.os.unix_peer(conn)?.uid() == (std.os.current_euid() ?? 0u32) } catch { std.os.Errno { .. } => false }
+    if !peer_ok {
+        return
+    }
+    // Non-blocking reads so a silent client cannot block the daemon indefinitely.
+    let raw: i32 = conn.borrow().raw_fd()
+    let _ = try { std.os.fcntl_nonblocking(raw, true)?; () } catch { _ => () }
+    let line = read_conn_line(conn) catch { e => {
+        let resp = err_resp(0u64, "E_BAD_REQUEST", e.message)
+        let raw = "${std.json.encode(resp)}\n"
+        let _ = try { std.os.write_all(conn, raw)? } catch { _ => () }
+        return
+    } }
+    // Reads are non-blocking (bounded idle wait); writes are blocking so large
+    // responses (e.g. actor list --json with thousands of actors) never fail with EAGAIN.
+    let _ = try { std.os.fcntl_nonblocking(raw, false)?; () } catch { _ => () }
+    let req = std.json.decode<RpcRequest>(line) catch { std.json.Bad { .. } => {
+        let resp = err_resp(0u64, "E_BAD_REQUEST", "request is not valid JSON for the Hemera RPC schema")
+        let raw = "${std.json.encode(resp)}\n"
+        let _ = try { std.os.write_all(conn, raw)? } catch { _ => () }
+        return
+    } }
+    let req_wire = std.json.encode(req)
+    let mname = req.method.clone()
+    let resp = dispatch(root, req, allow_trusted)
+    if resp.ok {
+        replicate_request(root, mname, req_wire)
+    }
+    send_rpc_unix(conn, std.json.encode(resp))
+}
+
+/// Start the optional Linux warm adapter pool broker (Python, detached).
+/// It owns sandboxed adapter workers and is reused across actor runs; failures
+/// are non-fatal and the runtime falls back to direct sandboxed spawns.
+fn start_adapter_pool(root: str) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    let win = is_windows_target()
+    if !is_linux_target() && !win {
+        return
+    }
+    if std.sys.Env.var_non_empty("HEMERA_DISABLE_ADAPTER_POOL") is .Some(v) {
+        if v == "1" {
+            return
+        }
+    }
+    let script: str = ""
+    let cands = ["adapters/adapter_pool.py", "adapters\\adapter_pool.py", "hemera/adapters/adapter_pool.py", "hemera\\adapters\\adapter_pool.py"]
+    for cand in cands {
+        if script.len() == 0u64 && (try { std.sys.Fs.exists(cand)? } catch { _ => false }) {
+            script = cand.clone()
+        }
+    }
+    if script.len() == 0u64 {
+        let exe = try { std.sys.Fs.read_link("/proc/self/exe")? } catch { _ => "" }
+        if exe.len() > 0u64 {
+            let dir = try { std.path.parent(exe)? } catch { _ => "" }
+            if dir.len() > 0u64 {
+                let cand = std.path.join(dir, "adapters/adapter_pool.py")
+                if try { std.sys.Fs.exists(cand)? } catch { _ => false } {
+                    script = cand
+                }
+            }
+        }
+    }
+    if script.len() == 0u64 {
+        std.sys.Stdio.eprintln("hemerad: adapter pool script not found")
+        return
+    }
+    let addr = if win { std.path.join(root, "adapter-pool.addr") } else { std.path.join(root, "adapter-pool.sock") }
+    if try { std.sys.Fs.exists(addr)? } catch { _ => false } {
+        let _ = try { std.sys.Fs.remove(addr)?; false } catch { _ => true }
+    }
+    let py = if win { "python".clone() } else { "python3".clone() }
+    let c = std.sys.command(py)
+    std.sys.arg(mut c, script)
+    std.sys.arg(mut c, "--daemon")
+    if win {
+        std.sys.arg(mut c, "--addr")
+    } else {
+        std.sys.arg(mut c, "--socket")
+    }
+    std.sys.arg(mut c, addr)
+    std.sys.arg(mut c, "--root")
+    std.sys.arg(mut c, root)
+    c.stderr = std.sys.Stream.Inherit
+    let child = std.sys.spawn_stdin(c) catch { _ => { std.sys.Stdio.eprintln("hemerad: adapter pool spawn failed"); return } }
+    let _ = try { child.close()?; false } catch { _ => true }
+    // Wait briefly for the detached broker to bind its socket/addr file.
+    for i in 0..200 {
+        if try { std.sys.Fs.exists(addr)? } catch { _ => false } {
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(5i64))
+    }
+    std.sys.Stdio.eprintln("hemerad: adapter pool not ready at $addr")
+}
+
+/// Start the Windows warm pool broker as a direct child of the daemon and keep
+/// the PipeChild handle alive until daemon exit. The broker watches the daemon
+/// PID via Win32 and exits with it; Blood's child Job also reaps the tree.
+fn start_adapter_pool_win(root: str) -> Option<std.sys.PipeChild> needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if std.sys.Env.var_non_empty("HEMERA_DISABLE_ADAPTER_POOL") is .Some(v) {
+        if v == "1" {
+            return Option.None
+        }
+    }
+    let script: str = ""
+    let cands = ["adapters/adapter_pool.py", "adapters\\adapter_pool.py", "hemera/adapters/adapter_pool.py", "hemera\\adapters\\adapter_pool.py"]
+    for cand in cands {
+        if script.len() == 0u64 && (try { std.sys.Fs.exists(cand)? } catch { _ => false }) {
+            script = cand.clone()
+        }
+    }
+    if script.len() == 0u64 {
+        return Option.None
+    }
+    let addr = std.path.join(root, "adapter-pool.addr")
+    if try { std.sys.Fs.exists(addr)? } catch { _ => false } {
+        let _ = try { std.sys.Fs.remove(addr)?; false } catch { _ => true }
+    }
+    let c = std.sys.command("python")
+    std.sys.arg(mut c, script)
+    std.sys.arg(mut c, "--serve")
+    std.sys.arg(mut c, "--addr")
+    std.sys.arg(mut c, addr)
+    std.sys.arg(mut c, "--root")
+    std.sys.arg(mut c, root)
+    c.stderr = std.sys.Stream.Null
+    let child = std.sys.spawn_stdin(c) catch { _ => { return Option.None } }
+    for i in 0..200 {
+        if try { std.sys.Fs.exists(addr)? } catch { _ => false } {
+            return Option.Some(child)
+        }
+        std.sys.Clock.sleep(std.time.millis(5i64))
+    }
+    child.abort()
+    Option.None
+}
+
+/// Move the daemon itself into the user systemd cgroup subtree once (same PID
+/// and parent with `systemd-run --user --scope`), so every sandboxed adapter
+/// spawn inherits a delegated cgroup and skips the per-spawn systemd-run probe
+/// and re-exec (~35-40 ms saved per cold adapter run on Linux/WSL).
+fn daemon_cgroup_reexec() -> bool needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.ProcSys } {
+    if !(std.os.target() is .Linux) {
+        return false
+    }
+    if std.sys.Env.var_non_empty("HEMERA_DAEMON_CGROUP_REEXEC") is .Some(v) {
+        if v == "1" {
+            return false
+        }
+    }
+    if std.sys.Env.var_non_empty("HEMERA_DISABLE_CGROUP_REEXEC") is .Some(_) {
+        return false
+    }
+    let cg = try { std.sys.Fs.read_text("/proc/self/cgroup")? } catch { _ => "" }
+    let cgp = cg.find("/user.slice/user-") ?? std.u64.MAX
+    if cgp < cg.len() {
+        return false
+    }
+    let uid = std.os.current_euid() ?? 0u32
+    if !(try { std.sys.Fs.exists("/run/user/${uid}/bus")? } catch { _ => false }) {
+        return false
+    }
+    let sdr = if (try { std.sys.Fs.exists("/usr/bin/systemd-run")? } catch { _ => false }) {
+        "/usr/bin/systemd-run".clone()
+    } else if (try { std.sys.Fs.exists("/bin/systemd-run")? } catch { _ => false }) {
+        "/bin/systemd-run".clone()
+    } else {
+        "".clone()
+    }
+    if sdr.len() == 0u64 {
+        return false
+    }
+    let exe = try { std.sys.Fs.read_link("/proc/self/exe")? } catch { _ => "" }
+    if exe.len() == 0u64 {
+        return false
+    }
+    let argv: Vec<str> = Vec.new<str>()
+    argv.push("systemd-run".clone())
+    argv.push("--user".clone())
+    argv.push("--scope".clone())
+    argv.push("--quiet".clone())
+    argv.push(exe)
+    for a in std.os.args() {
+        argv.push(a.clone())
+    }
+    let envs: Vec<str> = Vec.new<str>()
+    for b in std.os.environ_bytes() {
+        let s = try { b.to_str()? } catch { _ => continue }
+        if !s.starts_with("HEMERA_DAEMON_CGROUP_REEXEC=") {
+            envs.push(s)
+        }
+    }
+    envs.push("HEMERA_DAEMON_CGROUP_REEXEC=1".clone())
+    let _ = try { std.sys.ProcSys.execve(sdr, argv, envs)?; false } catch { _ => false }
+    false
+}
+
+pub fn daemon_main(root: str, allow_trusted: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, std.sys.Net, std.sys.ProcSys } {
+    std.sys.Process.ignore_sigpipe()
+    let _ = daemon_cgroup_reexec()
+    let r = try { store_ensure_root(root)? } catch { _ => { std.sys.Stdio.eprintln("hemerad: cannot prepare data root $root"); return 1u8 } }
+    let _ = r
+    // Single-daemon lock per data root (prevents two daemons splitting the store).
+    let lock_path = std.path.join(root, "hemerad.lock")
+    let lock_opt = try { std.sys.Fs.try_lock_path(lock_path, .Exclusive)? } catch { _ => { std.sys.Stdio.eprintln("hemerad: cannot open data root lock"); return 1u8 } }
+    let lock = match move lock_opt { .Some(l) => l, .None => { std.sys.Stdio.eprintln("hemerad: another daemon already holds $lock_path"); return 1u8 } }
+    let recovered = try { recover_actors(root)? } catch { _ => 0u64 }
+    let is_win = is_windows_target()
+    let sock = socket_path(root)
+    let listener: std.os.Fd = if is_win {
+        let sa = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0u16 }
+        let opts = std.sys.ListenOptions {}
+        try { std.sys.Net.listen(sa, opts)? } catch { _ => { std.sys.Stdio.eprintln("hemerad: cannot listen on 127.0.0.1"); std.sys.Fs.Lock.release(move lock); return 1u8 } }
+    } else {
+        // Remove stale socket from a previous daemon.
+        let has_sock = try { std.sys.Fs.exists(sock)? } catch { _ => { false } }
+        if has_sock {
+            let _ = try { std.sys.Fs.remove(sock)? } catch { _ => () }
+        }
+        try { std.os.unix_listen_with_mode(sock, 64, 0o600)? } catch { e => { std.sys.Stdio.eprintln("hemerad: cannot listen on $sock (errno ${e.code})"); std.sys.Fs.Lock.release(move lock); return 1u8 } }
+    }
+    if is_win {
+        let port = try { std.sys.Net.local_port(listener)? } catch { _ => 0u16 }
+        let token = new_token(port)
+        let wrote = try { write_addr_file(root, port, token)?; false } catch { _ => true }
+        if wrote {
+            std.sys.Stdio.eprintln("hemerad: cannot write transport address file")
+            std.sys.Net.close_quiet(move listener)
+            std.sys.Fs.Lock.release(move lock)
+            return 1u8
+        }
+        std.sys.Stdio.eprintln("hemerad: listening root=$root recovered=$recovered tcp=127.0.0.1:$port")
+    } else {
+        std.sys.Stdio.eprintln("hemerad: listening root=$root recovered=$recovered socket=$sock")
+    }
+    let win_pool_child: Option<std.sys.PipeChild> = if is_win {
+        start_adapter_pool_win(root)
+    } else {
+        start_adapter_pool(root)
+        Option.None
+    }
+    loop {
+        let conn: std.os.Fd = if is_win {
+            try { std.sys.Net.accept(listener)? } catch { _ => { continue } }
+        } else {
+            try { std.os.unix_accept(listener)? } catch { _ => { continue } }
+        }
+        handle_conn(root, conn, allow_trusted)
+        if is_win {
+            std.sys.Net.close_quiet(move conn)
+        } else {
+            std.os.close_quiet(move conn)
+        }
+        if root.len() > 1_000_000_000u64 {
+            if is_win {
+                std.sys.Net.close_quiet(move listener)
+            } else {
+                std.os.close_quiet(move listener)
+            }
+            std.sys.Fs.Lock.release(move lock)
+            break 0u8
+        }
+    }
+    match win_pool_child {
+        .Some(pc) => { pc.abort() },
+        .None => (),
+    }
+    0u8
+}

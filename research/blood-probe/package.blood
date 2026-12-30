@@ -1,0 +1,12 @@
+Package {
+    name: "proto"
+    version: "0.1.0"
+    entry: "proto.main"
+    ffi: Ffi {
+        symbols: ["proto_ns_probe"]
+        linux: Link {
+            c_sources: ["sandbox_probe.c"]
+            c_flags: ["-std=c11", "-O2"]
+        }
+    }
+}

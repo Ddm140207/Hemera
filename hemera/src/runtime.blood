@@ -1,0 +1,669 @@
+/// Actor execution: restore, deliver pending events, commit after each event,
+/// checkpoint and release the cell. Supports trusted built-in actors and
+/// external process adapters launched through `hemesandbox` (AAP v1, JSON lines).
+namespace hemera
+
+@derive(std.Show)
+pub struct RunError { pub message: str = "" }
+
+@derive(std.Json)
+struct AdapterEvent {
+    event_id: u64 = 0,
+    seq: u64 = 0,
+    kind: str = "",
+    payload: str = "",
+}
+
+@derive(std.Json)
+struct AdapterAck {
+    t: str = "",
+    event_id: u64 = 0,
+    reply: str = "",
+    state: str = "",
+    state_version: u64 = 1,
+    error: str = "",
+    batch: bool = false,
+    effects: Vec<str> = [],
+}
+
+@derive(std.Json)
+struct HelloOut {
+    t: str = "hello",
+    protocol: u64 = 1,
+    batch: bool = true,
+}
+
+@derive(std.Json)
+struct DeliverBatchOut {
+    t: str = "deliver_batch",
+    events: Vec<AdapterEvent>,
+}
+
+@derive(std.Json)
+struct RestoreOut {
+    t: str = "restore",
+    state: str = "",
+}
+
+@derive(std.Json)
+struct DeliverOut {
+    t: str = "deliver",
+    event: AdapterEvent,
+}
+
+@derive(std.Json)
+struct QuiesceOut {
+    t: str = "quiesce",
+}
+
+const ADAPTER_TIMEOUT_NS: u64 = 15_000_000_000u64
+
+fn split_command(command: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    for part in command.split(" ") {
+        if part.len() > 0u64 {
+            out.push(part.clone())
+        }
+    }
+    out
+}
+
+fn sandbox_binary() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Env.var_non_empty("HEMERA_SANDBOX_BIN") is .Some(v) {
+        if std.sys.Fs.exists(v)? {
+            return v.clone()
+        }
+    }
+    // Resolve relative to the running executable: <exe dir>/bin/hemesandbox.
+    let exe = try { std.sys.Fs.read_link("/proc/self/exe")? } catch { _ => "" }
+    if exe.len() > 0u64 {
+        let dir = try { std.path.parent(exe)? } catch { _ => "" }
+        if dir.len() > 0u64 {
+            let cand = std.path.join(dir, "bin/hemesandbox")
+            if std.sys.Fs.exists(cand)? {
+                return cand
+            }
+        }
+    }
+    let rel = "bin/hemesandbox"
+    if std.sys.Fs.exists(rel)? {
+        return rel
+    }
+    rel
+}
+fn pool_binary_win() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Env.var_non_empty("HEMERA_POOL_BIN") is .Some(v) {
+        if std.sys.Fs.exists(v)? {
+            return v.clone()
+        }
+    }
+    let cands = ["bin\\hemepool.exe", "hemera\\bin\\hemepool.exe", "bin/hemepool.exe", "hemera/bin/hemepool.exe"]
+    for c in cands {
+        if std.sys.Fs.exists(c)? {
+            return c.clone()
+        }
+    }
+    "bin\\hemepool.exe".clone()
+}
+
+fn pool_addr_path(root: str) -> str {
+    std.path.join(root, "adapter-pool.addr")
+}
+
+fn read_jail_enabled() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("HEMERA_READ_JAIL") is .Some(v) {
+        return v != "0"
+    }
+    true
+}
+
+fn pool_binary() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Env.var_non_empty("HEMERA_POOL_BIN") is .Some(v) {
+        if std.sys.Fs.exists(v)? {
+            return v.clone()
+        }
+    }
+    let exe = try { std.sys.Fs.read_link("/proc/self/exe")? } catch { _ => "" }
+    if exe.len() > 0u64 {
+        let dir = try { std.path.parent(exe)? } catch { _ => "" }
+        if dir.len() > 0u64 {
+            let cand = std.path.join(dir, "bin/hemepool")
+            if std.sys.Fs.exists(cand)? {
+                return cand
+            }
+        }
+    }
+    let rel = "bin/hemepool"
+    if std.sys.Fs.exists(rel)? {
+        return rel
+    }
+    rel
+}
+
+fn pool_socket_path(root: str) -> str {
+    std.path.join(root, "adapter-pool.sock")
+}
+
+fn sandbox_binary_win() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Env.var_non_empty("HEMERA_SANDBOX_BIN") is .Some(v) {
+        if std.sys.Fs.exists(v)? {
+            return v.clone()
+        }
+    }
+    // No portable current-exe API in this Blood release: check the two common
+    // relative layouts (run from repo root or from its parent) plus env override.
+    let cands = ["bin\\hemesandbox.exe", "hemera\\bin\\hemesandbox.exe", "bin/hemesandbox.exe", "hemera/bin/hemesandbox.exe"]
+    for c in cands {
+        if std.sys.Fs.exists(c)? {
+            return c.clone()
+        }
+    }
+    "bin\\hemesandbox.exe"
+}
+/// Read one newline-terminated protocol line from a child process.
+fn child_read_line(mut c: std.sys.PipeChild, timeout_ns: u64) -> str needs { std.sys.Process } fails { RunError } {
+    let acc: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+        let n = try { c.read_within(mut chunk, timeout_ns)? } catch { _ => fail RunError { message: "adapter read failed" } }
+        if n == 0u64 {
+            fail RunError { message: "adapter closed its pipe or timed out" }
+        }
+        if acc.len() + n > 16_777_216u64 {
+            fail RunError { message: "adapter protocol line exceeds 16 MiB" }
+        }
+        let v = chunk.view_of()
+        for i in 0..v.len() {
+            let b = v[i]
+            if b == '\n' {
+                let s = try { acc.to_str()? } catch { _ => fail RunError { message: "adapter wrote invalid UTF-8" } }
+                return s
+            }
+            acc.push_byte(b)
+        }
+    }
+}
+
+fn write_line(mut c: std.sys.PipeChild, line: str) -> bool needs { std.sys.Process } {
+    let a = try { c.write_all(line)?; false } catch { _ => true }
+    if a { return false }
+    let b = try { c.write_all("\n")?; false } catch { _ => true }
+    !b
+}
+
+/// Run every pending event of an actor, commit after each, then quiesce and
+/// checkpoint. Idempotent when there is nothing to do: returns without a cell.
+pub fn run_actor(root: str, name: str) -> RunResult needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let meta = store_load_meta(root, name)?
+    // Fast path: nothing pending according to the durable sequence counters, so
+    // skip loading/parsing a possibly very large mailbox.log.
+    if meta.last_processed_seq + 1u64 >= meta.next_seq {
+        return RunResult {
+            name: name.clone(), processed: 0u64, generation: meta.generation,
+            status: meta.status.clone(), wake_us: 0u64, checkpoint_us: 0u64,
+            processed_bytes: 0u64, error: "",
+        }
+    }
+    let mailbox = store_load_mailbox(root, name)?
+    // Dedupe by durable sequence: events at or below last_processed_seq are already applied.
+    let pending: Vec<ActorEvent> = Vec.new<ActorEvent>()
+    for ev in mailbox {
+        if ev.seq > meta.last_processed_seq {
+            pending.push(ev.clone())
+        }
+    }
+    if pending.len() == 0u64 {
+        return RunResult {
+            name: name.clone(), processed: 0u64, generation: meta.generation,
+            status: meta.status.clone(), wake_us: 0u64, checkpoint_us: 0u64,
+            processed_bytes: 0u64, error: "",
+        }
+    }
+
+    let m = meta
+    // Fidelity contract:
+    //   F0 logical / F1 workspace / F2 process (cooperative checkpoint).
+    //   F2 is supported by builtin actors and AAP process adapters: their full
+    //   serializable process state travels through quiesce/restore and the
+    //   durable state snapshot (heap/fds/sockets are not captured).
+    //   F3 memory (full process memory/OS resources) remains unavailable here:
+    //   it degrades explicitly to workspace/logical or fails by contract.
+    let req_f = m.fidelity_require.clone()
+    if req_f == "process" {
+        // Cooperative F2: resume restores the serialized state; no degrade.
+    }
+    if req_f == "memory" {
+        let fb = m.fallback
+        let fb_ok = fb == "logical" || fb == "workspace"
+        if m.on_degrade == "fail" || !fb_ok {
+            return record_error(root, name, move m, "fidelity ${req_f} unavailable: no F3 memory snapshot backend registered (use fidelity process for cooperative F2); set on_degrade=notify and fallback=logical|workspace to allow degradation")?
+        }
+        m.degraded_count += 1u64
+    }
+    // Mark RUNNING. Startup recovery converts a leftover RUNNING to SUSPENDED.
+    m.status = "RUNNING".clone()
+    m.wake_count += 1u64
+    m.updated_ns = now_ns()
+    // No separate durable RUNNING record: the first event commit (or the final
+    // synced commit) persists RUNNING; startup recovery handles a crash mid-run.
+
+    if m.adapter.starts_with("builtin:") {
+        run_builtin(root, name, move m, pending)?
+    } else {
+        run_process(root, name, move m, pending)?
+    }
+}
+
+fn record_effects(root: str, name: str, move m: ActorMeta, effects: Vec<str>, event_seq: u64) -> ActorMeta needs { std.sys.Fs, std.sys.Clock } {
+    if effects.len() == 0u64 {
+        return m
+    }
+    let old_id = m.next_outbox_id
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(effects.len() * 64u64 + 64u64)
+    let now = now_ns()
+    for i in 0..effects.len() {
+        let entry = OutboxEntry { id: m.next_outbox_id, event_seq: event_seq, payload: effects[i].clone(), created_ns: now }
+        m.next_outbox_id += 1u64
+        out.push_bytes(std.json.encode(entry))
+        out.push_byte('\n')
+    }
+    let text = out.to_str() catch { _ => { m.next_outbox_id = old_id; return m } }
+    let ok = try { store_append_outbox(root, name, text)?; true } catch { _ => false }
+    if !ok {
+        m.next_outbox_id = old_id
+    }
+    m
+}
+
+fn finish_run(root: str, name: str, move m: ActorMeta, processed: u64, wake_us: u64) -> RunResult needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let cp_us: u64 = 0u64
+    // The full reply is returned to the caller; persisted meta keeps at most 64 KiB.
+    let reply_for_result = m.last_reply.clone()
+    if processed > 0u64 {
+        if m.last_reply.len() > 65_536u64 {
+            m.last_reply = "".clone()
+        }
+        let t_cp0 = now_ns()
+        m.status = "SUSPENDED".clone()
+        m.generation += 1u64
+        m.suspended_count += 1u64
+        if m.next_seq <= m.last_processed_seq {
+            m.next_seq = m.last_processed_seq + 1u64
+        }
+        m.state_bytes = m.state.len()
+        m.last_wake_us = wake_us
+        m.updated_ns = now_ns()
+        // Single synced commit: flushes this final record and every deferred
+        // per-event append from this run (group commit).
+        m = store_commit(root, name, m)?
+        // Fast atomic meta.json snapshot (no fsync): journal is the durable truth.
+        m.last_checkpoint_us = (now_ns() - t_cp0) / 1000u64
+        m.updated_ns = now_ns()
+        store_snapshot_fast(root, name, m)?
+        // Large-state journal compaction: the fresh meta.json snapshot carries every
+        // committed field (commit_seq included), so older synced journal lines are
+        // redundant. Truncating after the snapshot keeps the durable commit intact
+        // (crash before truncate leaves ignored lines; after truncate the snapshot wins)
+        // and removes the duplicate ~2x state copy for large actors.
+        if m.state_bytes + m.last_reply.len() > 131_072u64 {
+            let jpath = actor_journal_path(root, name)
+            let jsize = try { std.sys.Fs.stat(jpath)?.len } catch { _ => 0u64 }
+            if jsize > 0u64 {
+                std.sys.Fs.write(jpath, std.bytes.of_str(""))?
+            }
+        }
+        // Large-mailbox compaction: every pending event is committed now, so the
+        // processed mailbox log can be cleared durably (a crash before this point
+        // leaves old events that are skipped by seq; after it, state is durable).
+        let mpath = actor_mailbox_log_path(root, name)
+        let msize = try { std.sys.Fs.stat(mpath)?.len } catch { _ => 0u64 }
+        if msize > 262_144u64 {
+            std.sys.Fs.write(mpath, std.bytes.of_str(""))?
+            let legacy = actor_mailbox_path(root, name)
+            if std.sys.Fs.exists(legacy)? {
+                std.sys.Fs.write(legacy, std.bytes.of_str("[]"))?
+            }
+        }
+        cp_us = (now_ns() - t_cp0) / 1000u64
+    }
+    RunResult {
+        name: name.clone(), processed: processed, generation: m.generation,
+        status: m.status.clone(), wake_us: wake_us, checkpoint_us: cp_us,
+        processed_bytes: m.state_bytes, error: "", reply: reply_for_result,
+    }
+}
+
+fn run_builtin(root: str, name: str, move m: ActorMeta, pending: Vec<ActorEvent>) -> RunResult needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let t_wake0 = now_ns()
+    let total = pending.len()
+    // Build the batch and apply it in one decode/encode pass (O(events)).
+    let events: Vec<BatchEvent> = Vec.new<BatchEvent>()
+    for i in 0..total {
+        let ev = pending[i]
+        events.push(BatchEvent { kind: ev.kind.clone(), payload: ev.payload.clone() })
+    }
+    let last_seq = pending[total - 1u64].seq
+    let reply = apply_batch(m.adapter, m.state, events)
+    let wake_us = (now_ns() - t_wake0) / 1000u64
+    m = record_effects(root, name, move m, reply.effects.clone(), last_seq)
+    m.state = reply.state.clone()
+    m.last_reply = reply.reply.clone()
+    if reply.file_name.len() > 0u64 {
+        let ws = actor_workspace_path(root, name)
+        std.sys.Fs.make_dir_all(ws)?
+        std.sys.Fs.write_atomic(std.path.join(ws, reply.file_name), reply.file_content)?
+    }
+    m.last_processed_seq = last_seq
+    m.events_processed += total
+    m.generation += total
+    m.updated_ns = now_ns()
+    // Committed events stay in mailbox.log but are skipped by sequence on every load.
+    finish_run(root, name, move m, total, wake_us)?
+}
+fn record_error(root: str, name: str, move m: ActorMeta, message: str) -> RunResult needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    m.status = "SUSPENDED".clone()
+    m.last_error = message.clone()
+    m.updated_ns = now_ns()
+    let committed = store_commit(root, name, m)?
+    RunResult {
+        name: name.clone(), processed: 0u64, generation: committed.generation, status: "ERROR".clone(),
+        wake_us: 0u64, checkpoint_us: 0u64, processed_bytes: 0u64, error: message.clone(),
+    }
+}
+
+fn run_process(root: str, name: str, move m: ActorMeta, pending: Vec<ActorEvent>) -> RunResult needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let tokens = split_command(m.command)
+    if tokens.len() == 0u64 {
+        return record_error(root, name, move m, "process adapter has an empty command")?
+    }
+    let ws = actor_workspace_path(root, name)
+    std.sys.Fs.make_dir_all(ws)?
+    // Kernel sandboxing is Linux-only. macOS/Windows run process adapters in
+    // compatibility mode as plain child processes (documented, no isolation).
+    let linux_os = is_linux_target()
+    let win_os = is_windows_target()
+    let sandbox = if linux_os { sandbox_binary()? } else if win_os { sandbox_binary_win()? } else { "".clone() }
+    let sandbox_exists = (linux_os || win_os) && (std.sys.Fs.exists(sandbox)?)
+    let allow_unsandboxed = std.sys.Env.var_non_empty("HEMERA_ALLOW_UNSANDBOXED") is .Some(v) && v == "1"
+    if linux_os && !sandbox_exists && !allow_unsandboxed {
+        return record_error(root, name, move m, "hemesandbox not found; refusing to run a process adapter unsandboxed (set HEMERA_ALLOW_UNSANDBOXED=1 only for development)")?
+    }
+    let use_sandbox = sandbox_exists
+    // Linux warm pool: when the broker socket and native shim exist, spawn the
+    // tiny hemepool bridge instead of a cold sandboxed adapter. The broker keeps
+    // sandboxed adapter workers warm between runs with identical isolation flags.
+    let pool_ok = false
+    if (linux_os || win_os) && use_sandbox {
+        let disabled = false
+        if std.sys.Env.var_non_empty("HEMERA_DISABLE_ADAPTER_POOL") is .Some(v) {
+            if v == "1" {
+                disabled = true
+            }
+        }
+        let psock = if win_os { pool_addr_path(root) } else { pool_socket_path(root) }
+        let pbin = if win_os { try { pool_binary_win()? } catch { _ => "" } } else { try { pool_binary()? } catch { _ => "" } }
+        if !disabled && pbin.len() > 0u64 && (try { std.sys.Fs.exists(psock)? } catch { _ => false }) && (try { std.sys.Fs.exists(pbin)? } catch { _ => false }) {
+            pool_ok = true
+        }
+    }
+    let cmd: std.sys.Command = if pool_ok && win_os {
+        let pbin2 = pool_binary_win() catch { _ => "bin\\hemepool.exe" }
+        let c = std.sys.command(pbin2)
+        std.sys.arg(mut c, pool_addr_path(root))
+        std.sys.arg(mut c, ws)
+        std.sys.arg(mut c, "${m.memory_mb}")
+        std.sys.arg(mut c, "${m.pids_max}")
+        std.sys.arg(mut c, sandbox)
+        std.sys.arg(mut c, "-")
+        std.sys.arg(mut c, "--")
+        for tok in tokens {
+            std.sys.arg(mut c, tok)
+        }
+        c
+    } else if pool_ok {
+        let c = std.sys.command(pool_binary() catch { _ => "bin/hemepool" })
+        std.sys.arg(mut c, pool_socket_path(root))
+        std.sys.arg(mut c, ws)
+        std.sys.arg(mut c, "${m.memory_mb}")
+        std.sys.arg(mut c, "${m.pids_max}")
+        std.sys.arg(mut c, sandbox)
+        std.sys.arg(mut c, "basic")
+        std.sys.arg(mut c, "--")
+        for tok in tokens {
+            std.sys.arg(mut c, tok)
+        }
+        c
+    } else if use_sandbox {
+        let c = std.sys.command(sandbox)
+        std.sys.arg(mut c, "--workspace")
+        std.sys.arg(mut c, ws)
+        std.sys.arg(mut c, "--memory-mb")
+        std.sys.arg(mut c, "${m.memory_mb}")
+        std.sys.arg(mut c, "--pids-max")
+        std.sys.arg(mut c, "${m.pids_max}")
+        if win_os {
+            if std.sys.Env.var_non_empty("HEMERA_WIN_APP_CONTAINER") is .Some(v) {
+                if v == "1" {
+                    std.sys.arg(mut c, "--appcontainer")
+                }
+            }
+        }
+        if linux_os {
+            std.sys.arg(mut c, "--seccomp")
+            std.sys.arg(mut c, "basic")
+            if read_jail_enabled() {
+                std.sys.arg(mut c, "--read-jail")
+                let sys_allows = ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/proc", "/sys", "/dev"]
+                for a in sys_allows {
+                    std.sys.arg(mut c, "--read-allow")
+                    std.sys.arg(mut c, a)
+                }
+                let extra = std.sys.Env.var_non_empty("HEMERA_READ_ALLOW") ?? ""
+                for part in extra.split(":") {
+                    if part.len() > 0u64 {
+                        std.sys.arg(mut c, "--read-allow")
+                        std.sys.arg(mut c, part)
+                    }
+                }
+                for tok in tokens {
+                    if tok.starts_with("/") {
+                        let _ = try { let p1 = std.path.parent(tok)?; std.sys.arg(mut c, "--read-allow"); std.sys.arg(mut c, p1); false } catch { _ => false }
+                        let _ = try { let p1b = std.path.parent(tok)?; let p2 = std.path.parent(p1b)?; if p2.len() > 1u64 { std.sys.arg(mut c, "--read-allow"); std.sys.arg(mut c, p2) }; false } catch { _ => false }
+                    }
+                }
+            }
+            let vols = std.sys.Env.var_non_empty("HEMERA_VOLUMES") ?? ""
+            for item in vols.split(",") {
+                let it = item.trim()
+                if it.len() == 0u64 { continue }
+                if it.ends_with(":ro") {
+                    std.sys.arg(mut c, "--volume-ro")
+                    std.sys.arg(mut c, it[0u64..it.len() - 3u64].clone())
+                } else if it.ends_with(":rw") {
+                    std.sys.arg(mut c, "--volume")
+                    std.sys.arg(mut c, it[0u64..it.len() - 3u64].clone())
+                } else {
+                    std.sys.arg(mut c, "--volume")
+                    std.sys.arg(mut c, it)
+                }
+            }
+        }
+        std.sys.arg(mut c, "--")
+        for tok in tokens {
+            std.sys.arg(mut c, tok)
+        }
+        c
+    } else {
+        let c = std.sys.command(tokens[0])
+        c.cwd = ws.clone()
+        for i in 1..tokens.len() {
+            std.sys.arg(mut c, tokens[i])
+        }
+        c
+    }
+    cmd.stderr = std.sys.Stream.Null
+    let child: std.sys.PipeChild = std.sys.spawn_stdin(cmd)?
+    let t_wake0 = now_ns()
+
+    // 1. Handshake: adapter announces ready.
+    let ready_line = child_read_line(mut child, ADAPTER_TIMEOUT_NS) catch { e => { abort_child(move child); return record_error(root, name, move m, e.message)? } }
+    let ready = std.json.decode<AdapterAck>(ready_line) catch { std.json.Bad { .. } => { abort_child(move child); return record_error(root, name, move m, "adapter sent malformed ready line")? } }
+    if ready.t != "ready" {
+        abort_child(move child)
+        return record_error(root, name, move m, "adapter did not say ready")?
+    }
+
+    // 2. Restore previous state.
+    let restore = RestoreOut { state: m.state.clone() }
+    if !write_line(mut child, std.json.encode(restore)) {
+        abort_child(move child)
+        return record_error(root, name, move m, "adapter write failed during restore")?
+    }
+    let restored_line = child_read_line(mut child, ADAPTER_TIMEOUT_NS) catch { e => { abort_child(move child); return record_error(root, name, move m, e.message)? } }
+    let restored = std.json.decode<AdapterAck>(restored_line) catch { std.json.Bad { .. } => { abort_child(move child); return record_error(root, name, move m, "adapter sent malformed restored line")? } }
+    if restored.t != "restored" {
+        abort_child(move child)
+        return record_error(root, name, move m, "adapter failed to restore")?
+    }
+
+    // 2b. Capability probe: ask for batch delivery (short timeout; legacy adapters ignore hello).
+    let supports_batch = false
+    if write_line(mut child, std.json.encode(HelloOut {})) {
+        let hl = child_read_line(mut child, 250_000_000u64) catch { _ => "" }
+        if hl.len() > 0u64 {
+            let ha: Option<AdapterAck> = try { Option.Some(std.json.decode<AdapterAck>(hl)?) } catch { std.json.Bad { .. } => Option.None }
+            if ha is .Some(h) {
+                if h.t == "hello_ack" && h.batch {
+                    supports_batch = true
+                }
+            }
+        }
+    }
+
+    // 3. Deliver events: one batch frame when the adapter supports it, else one by one.
+    let processed: u64 = 0u64
+    let wake_us: u64 = 0u64
+    let total = pending.len()
+    if supports_batch {
+        let evs: Vec<AdapterEvent> = Vec.new<AdapterEvent>()
+        for i in 0..total {
+            let ev = pending[i]
+            evs.push(AdapterEvent { event_id: ev.id, seq: ev.seq, kind: ev.kind.clone(), payload: ev.payload.clone() })
+        }
+        let last_seq = pending[total - 1u64].seq
+        let out = DeliverBatchOut { t: "deliver_batch".clone(), events: evs }
+        if !write_line(mut child, std.json.encode(out)) {
+            abort_child(move child)
+            return record_error(root, name, move m, "adapter write failed during deliver_batch")?
+        }
+        let line = child_read_line(mut child, 120_000_000_000u64) catch { e => { abort_child(move child); return record_error(root, name, move m, e.message)? } }
+        let ack = std.json.decode<AdapterAck>(line) catch { std.json.Bad { .. } => { abort_child(move child); return record_error(root, name, move m, "adapter sent malformed batch ack")? } }
+        if ack.t != "ack_batch" {
+            abort_child(move child)
+            return record_error(root, name, move m, "adapter batch ack mismatch")?
+        }
+        if ack.error.len() > 0u64 {
+            abort_child(move child)
+            return record_error(root, name, move m, "adapter batch error: ${ack.error}")?
+        }
+        m = record_effects(root, name, move m, ack.effects.clone(), last_seq)
+        m.last_reply = ack.reply.clone()
+        m.state = ack.state.clone()
+        if ack.state_version > 0u64 { m.state_version = ack.state_version }
+        m.last_processed_seq = last_seq
+        m.events_processed += total
+        m.generation += total
+        m.last_error = ""
+        m.updated_ns = now_ns()
+        processed = total
+        wake_us = (now_ns() - t_wake0) / 1000u64
+    } else {
+    for i in 0..total {
+        let ev = pending[i]
+        let out = DeliverOut {
+            t: "deliver".clone(),
+            event: AdapterEvent { event_id: ev.id, seq: ev.seq, kind: ev.kind.clone(), payload: ev.payload.clone() },
+        }
+        if !write_line(mut child, std.json.encode(out)) {
+            abort_child(move child)
+            return record_error(root, name, move m, "adapter write failed during deliver")?
+        }
+        let line = child_read_line(mut child, ADAPTER_TIMEOUT_NS) catch { e => { abort_child(move child); return record_error(root, name, move m, e.message)? } }
+        let ack = std.json.decode<AdapterAck>(line) catch { std.json.Bad { .. } => { abort_child(move child); return record_error(root, name, move m, "adapter sent malformed ack")? } }
+        if ack.t != "ack" || ack.event_id != ev.id {
+            abort_child(move child)
+            return record_error(root, name, move m, "adapter ack mismatch")?
+        }
+        if ack.error.len() > 0u64 {
+            // Adapter reported a handler-level failure: do NOT consume the event.
+            // The run stops with last_error set; this event and all later events stay
+            // in the durable mailbox for a later retry, and earlier commits are kept.
+            abort_child(move child)
+            return record_error(root, name, move m, "adapter error on event ${ev.id}: ${ack.error}")?
+        }
+        m = record_effects(root, name, move m, ack.effects.clone(), ev.seq)
+        m.last_reply = ack.reply.clone()
+        m.state = ack.state.clone()
+        if ack.state_version > 0u64 { m.state_version = ack.state_version }
+        m.last_processed_seq = ev.seq
+        m.events_processed += 1u64
+        m.generation += 1u64
+        m.last_error = ""
+        m.updated_ns = now_ns()
+        // Journal is written once at finish_run (or in record_error on failure).
+        processed += 1u64
+        if processed == 1u64 {
+            wake_us = (now_ns() - t_wake0) / 1000u64
+        }
+    }
+    }
+
+    // 4. Quiesce: adapter returns its final checkpoint state.
+    let q = std.json.encode(QuiesceOut { t: "quiesce".clone() })
+    if !write_line(mut child, q) {
+        abort_child(move child)
+        return record_error(root, name, move m, "adapter write failed during quiesce")?
+    }
+    let cp_line = child_read_line(mut child, ADAPTER_TIMEOUT_NS) catch { e => { abort_child(move child); return record_error(root, name, move m, e.message)? } }
+    let cp = std.json.decode<AdapterAck>(cp_line) catch { std.json.Bad { .. } => { abort_child(move child); return record_error(root, name, move m, "adapter sent malformed checkpoint")? } }
+    if cp.t != "checkpoint" && cp.t != "ack" {
+        abort_child(move child)
+        return record_error(root, name, move m, "adapter did not checkpoint on quiesce")?
+    }
+    if cp.state.len() > 0u64 {
+        m.state = cp.state.clone()
+    }
+    if cp.state_version > 0u64 { m.state_version = cp.state_version }
+
+    // 5. Shutdown the adapter; errors while closing are not actionable.
+    let _ = write_line(mut child, "{\"t\":\"shutdown\"}");
+    child.close_stdin()
+    let _ = try { child.close()?; false } catch { _ => true }
+    finish_run(root, name, move m, processed, wake_us)?
+}
+
+fn abort_child(move child: std.sys.PipeChild) needs { std.sys.Process } {
+    child.abort()
+}
+
+/// Startup recovery: any actor left RUNNING by a killed daemon returns to SUSPENDED.
+pub fn recover_actors(root: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let recovered: u64 = 0u64
+    let names = store_list_actor_names(root)?
+    for i in 0..names.len() {
+        let name = names[i]
+        // An orphan directory without a readable meta.json must not abort recovery
+        // of every other actor.
+        let loaded = try { store_load_meta(root, name)? } catch { _ => { continue } }
+        let m = loaded
+        if m.status == "RUNNING" {
+            m.status = "SUSPENDED".clone()
+            m.last_error = "recovered after unclean shutdown".clone()
+            m.suspended_count += 1u64
+            m.updated_ns = now_ns()
+            store_save_meta(root, name, m)?
+            recovered += 1u64
+        }
+    }
+    recovered
+}

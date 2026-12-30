@@ -1,0 +1,110 @@
+{
+  "timestamp_utc": "2026-12-30T18:06:33Z",
+  "environment": {
+    "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "cpu_count": 14,
+    "python": "3.12.3",
+    "sqlite": "3.45.1"
+  },
+  "hemera": {
+    "hemera_single_event_rounds": {
+      "rounds": 25,
+      "daemon_wake": {
+        "n": 25,
+        "min_ms": 0.003,
+        "p50_ms": 0.005,
+        "p95_ms": 0.006799999999999997,
+        "max_ms": 0.007,
+        "mean_ms": 0.0048
+      },
+      "daemon_checkpoint": {
+        "n": 25,
+        "min_ms": 1.032,
+        "p50_ms": 1.126,
+        "p95_ms": 1.8217999999999988,
+        "max_ms": 2.395,
+        "mean_ms": 1.2476399999999999
+      },
+      "cli_send_plus_run_wall": {
+        "n": 25,
+        "min_ms": 7.769814999774098,
+        "p50_ms": 9.151592999696732,
+        "p95_ms": 10.869646400958299,
+        "max_ms": 16.29381800070405,
+        "mean_ms": 9.610039879754186
+      }
+    },
+    "hemera_batch": {
+      "events": 50,
+      "send_total_ms": 266.6094289999455,
+      "send_ms_per_event": 5.332188579998911,
+      "run_total_ms": 3.2998589985072613,
+      "run_ms_per_event": 0.06599717997014523,
+      "run_events_per_sec": 15152.16256895165,
+      "processed": 50
+    },
+    "hemera_python_adapter_cold": {
+      "n": 10,
+      "min_ms": 47.175,
+      "p50_ms": 73.0885,
+      "p95_ms": 97.30579999999998,
+      "max_ms": 109.724,
+      "mean_ms": 72.6291
+    },
+    "daemon_rss_kb_after_1000_idle_actors": 2560,
+    "daemon_rss_kb_final": 2560
+  },
+  "native_spawn": {
+    "binary": "/home/diego/bench1/bench1",
+    "n": 50,
+    "min_ms": 0.2729169987142086,
+    "p50_ms": 0.3018445009365678,
+    "p95_ms": 0.732737750187516,
+    "max_ms": 1.6629699990153313,
+    "mean_ms": 0.3784891999512911
+  },
+  "docker_run": {
+    "skipped": "alpine:3.20 image not present"
+  },
+  "python_spawn_per_event": {
+    "spawn_per_event_python_fsync_json": {
+      "n": 50,
+      "min_ms": 19.933269998058677,
+      "p50_ms": 21.43677549995482,
+      "p95_ms": 24.47631834987551,
+      "max_ms": 41.206399999558926,
+      "mean_ms": 22.00286717992276
+    }
+  },
+  "python_resident_json_fsync": {
+    "mode": "json",
+    "n": 50,
+    "min_ms": 1.562746999785304,
+    "p50_ms": 1.7862915005534887,
+    "p95_ms": 3.1803600499406457,
+    "max_ms": 4.301831999793649,
+    "mean_ms": 1.9708171001821757,
+    "worker_rss_kb": 13056
+  },
+  "python_resident_sqlite_wal_full": {
+    "mode": "sqlite",
+    "n": 50,
+    "min_ms": 0.7891760002821684,
+    "p50_ms": 0.8958990015089512,
+    "p95_ms": 1.8779955494217564,
+    "max_ms": 2.3965159989893436,
+    "mean_ms": 1.0111991599947214,
+    "worker_rss_kb": 13568
+  },
+  "python_resident_memory_only": {
+    "mode": "memory",
+    "n": 50,
+    "min_ms": 0.034717999398708344,
+    "p50_ms": 0.03856100048869848,
+    "p95_ms": 0.09174770079553127,
+    "max_ms": 0.16670100018382072,
+    "mean_ms": 0.05086999993771315,
+    "worker_rss_kb": 13056
+  },
+  "total_wall_ms": 8142.467078000307
+}
