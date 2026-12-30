@@ -134,3 +134,16 @@ ext_retry_ns, last_error_kind, circuit_open. Errors are classified permanent vs 
 - Retry/secret/capabilities proof script added as hemera/scripts/test_retry_secrets.sh.
 
 Remaining open items in the audit: #1 distributed Raft consensus, #3 microVM backend, #4 F3 CRIU/VM memory, #6 concurrent fair scheduler, #13 macOS sandbox (hardware). All other items are implemented and verified with the scripts above.
+
+## Round 5 addition: verifiable Raft / quorum prototype (#1)
+
+xperiments/raft_prototype.py + xperiments/test_raft.py implement and test a multi-node Raft layer over TCP loopback: terms, RequestVote, AppendEntries, majority commit, leader election, log catch up, stale term fencing and quorum loss rejection, with fsynced persistence per node.
+
+Evidence (python3 experiments/test_raft.py): **11/11 checks**
+- 3 nodes elect exactly one leader and agree on leader id.
+- Leader commits commands on majority; all 3 replicas apply the same log (commit index 2).
+- A stale term write is fenced (stale term fenced).
+- After leader kill, survivors elect a new leader with a higher term, commit new commands and replicate the full log.
+- With only one node alive, writes fail: no quorum.
+
+This is the reference protocol layer for hemera/src/raft.blood; wiring it into the Blood daemon request log remains the integration step. Remaining open audit items: #6 concurrent fair scheduler in the Blood daemon (experiments/design pending), and the environment blocked items #3 microVM, #4 F3 CRIU/root/VM, #13 macOS sandbox.
