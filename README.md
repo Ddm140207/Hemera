@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="Hemera logo" width="170">
+</p>
+
 # Hemera
 
 <p align="center">

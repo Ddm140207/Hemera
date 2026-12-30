@@ -10,17 +10,17 @@ os.makedirs(OUT, exist_ok=True)
 
 FONT = "'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif"
 MONO = "'Cascadia Code', 'Fira Code', Consolas, monospace"
-BG = "#0B1020"
-PANEL = "#121A2E"
-GRID = "#1F2A44"
-TXT = "#E6EDF7"
-MUTED = "#8FA3BF"
-VIOLET = "#8B5CF6"
-CYAN = "#22D3EE"
-GREEN = "#34D399"
-AMBER = "#FBBF24"
-PINK = "#F472B6"
-BLUE = "#60A5FA"
+BG = "#070608"
+PANEL = "#150A0C"
+GRID = "#2B151A"
+TXT = "#FFF4F4"
+MUTED = "#C9A5AA"
+VIOLET = "#FF2D55"
+CYAN = "#FB7185"
+GREEN = "#FF8A5B"
+AMBER = "#FCA5A5"
+PINK = "#E11D48"
+BLUE = "#FF4D6D"
 
 def esc(s):
     return (s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -30,31 +30,31 @@ def svg(name, w, h, body, defs=""):
     doc = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img">
 <defs>
   <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0" stop-color="#0B1020"/><stop offset="1" stop-color="#111827"/>
+    <stop offset="0" stop-color="#070608"/><stop offset="1" stop-color="#140709"/>
   </linearGradient>
   <linearGradient id="hero" x1="0" y1="0" x2="1" y2="0">
-    <stop offset="0" stop-color="#8B5CF6"/><stop offset="0.55" stop-color="#22D3EE"/><stop offset="1" stop-color="#34D399"/>
+    <stop offset="0" stop-color="#FF2D55"/><stop offset="0.55" stop-color="#FF4D6D"/><stop offset="1" stop-color="#FF8A5B"/>
   </linearGradient>
   <linearGradient id="barHemera" x1="0" y1="0" x2="1" y2="0">
-    <stop offset="0" stop-color="#8B5CF6"/><stop offset="1" stop-color="#22D3EE"/>
+    <stop offset="0" stop-color="#FF2D55"/><stop offset="1" stop-color="#FF8A5B"/>
   </linearGradient>
   <linearGradient id="barWin" x1="0" y1="0" x2="1" y2="0">
-    <stop offset="0" stop-color="#60A5FA"/><stop offset="1" stop-color="#22D3EE"/>
+    <stop offset="0" stop-color="#E11D48"/><stop offset="1" stop-color="#FB7185"/>
   </linearGradient>
   <linearGradient id="barNode" x1="0" y1="0" x2="1" y2="0">
-    <stop offset="0" stop-color="#34D399"/><stop offset="1" stop-color="#A3E635"/>
+    <stop offset="0" stop-color="#FF6B6B"/><stop offset="1" stop-color="#FCA5A5"/>
   </linearGradient>
   <linearGradient id="barBad" x1="0" y1="0" x2="1" y2="0">
-    <stop offset="0" stop-color="#FBBF24"/><stop offset="1" stop-color="#F472B6"/>
+    <stop offset="0" stop-color="#9F1239"/><stop offset="1" stop-color="#E11D48"/>
   </linearGradient>
   <linearGradient id="barWorse" x1="0" y1="0" x2="1" y2="0">
-    <stop offset="0" stop-color="#F472B6"/><stop offset="1" stop-color="#FB7185"/>
+    <stop offset="0" stop-color="#7F1D1D"/><stop offset="1" stop-color="#B91C1C"/>
   </linearGradient>
   <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
     <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#000000" flood-opacity="0.35"/>
   </filter>
   <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
-    <circle cx="2" cy="2" r="1" fill="#1E293B"/>
+    <circle cx="2" cy="2" r="1" fill="#2B151A"/>
   </pattern>
   {defs}
 </defs>
@@ -69,8 +69,8 @@ def svg(name, w, h, body, defs=""):
 # ---------------------------------------------------------------- logo banner
 b = []
 b.append(f'<rect x="0" y="0" width="1200" height="300" fill="url(#bg)"/>')
-b.append(f'<circle cx="1020" cy="40" r="190" fill="#8B5CF6" opacity="0.16"/>')
-b.append(f'<circle cx="1130" cy="240" r="150" fill="#22D3EE" opacity="0.12"/>')
+b.append(f'<circle cx="1020" cy="40" r="190" fill="#FF2D55" opacity="0.16"/>')
+b.append(f'<circle cx="1130" cy="240" r="150" fill="#E11D48" opacity="0.14"/>')
 b.append('<rect x="60" y="58" width="6" height="78" rx="3" fill="url(#hero)"/>')
 b.append(f'<text x="86" y="104" font-family="{FONT}" font-size="62" font-weight="800" fill="{TXT}" letter-spacing="2">HEMERA</text>')
 b.append(f'<text x="88" y="138" font-family="{FONT}" font-size="19" font-weight="600" fill="{CYAN}" letter-spacing="3">PERSISTENT ACTOR RUNTIME FOR AGENTS</text>')
@@ -161,8 +161,8 @@ lines = [
     ("                  ~4.3× faster end to end than Node.js", AMBER),
 ]
 b = []
-b.append(f'<rect x="20" y="20" width="1160" height="430" rx="18" fill="#070B14" stroke="{GRID}"/>')
-b.append(f'<circle cx="52" cy="50" r="7" fill="#FB7185"/><circle cx="76" cy="50" r="7" fill="{AMBER}"/><circle cx="100" cy="50" r="7" fill="{GREEN}"/>')
+b.append(f'<rect x="20" y="20" width="1160" height="430" rx="18" fill="#050304" stroke="{GRID}"/>')
+b.append(f'<circle cx="52" cy="50" r="7" fill="#FF2D55"/><circle cx="76" cy="50" r="7" fill="{AMBER}"/><circle cx="100" cy="50" r="7" fill="{GREEN}"/>')
 b.append(f'<text x="590" y="55" text-anchor="middle" font-family="{MONO}" font-size="12" fill="{MUTED}">hemera : benchmark terminal</text>')
 y = 98
 for item in lines:
