@@ -258,20 +258,19 @@ fn record_effects(root: str, name: str, move m: ActorMeta, effects: Vec<str>, ev
     if effects.len() == 0u64 {
         return m
     }
-    let old_id = m.next_outbox_id
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(effects.len() * 64u64 + 64u64)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(effects.len() * 96u64 + 64u64)
     let now = now_ns()
     for i in 0..effects.len() {
-        let entry = OutboxEntry { id: m.next_outbox_id, event_seq: event_seq, payload: effects[i].clone(), created_ns: now }
-        m.next_outbox_id += 1u64
+        // Deterministic effect identity: replaying the same event produces the
+        // same id and idempotency key, so outbox replay can never duplicate effects.
+        let eid = event_seq * 65536u64 + i + 1u64
+        let key = "${name}:${event_seq}:${i}"
+        let entry = OutboxEntry { id: eid, event_seq: event_seq, payload: effects[i].clone(), created_ns: now, idempotency_key: key, status: "pending".clone() }
         out.push_bytes(std.json.encode(entry))
         out.push_byte('\n')
     }
-    let text = out.to_str() catch { _ => { m.next_outbox_id = old_id; return m } }
-    let ok = try { store_append_outbox(root, name, text)?; true } catch { _ => false }
-    if !ok {
-        m.next_outbox_id = old_id
-    }
+    let text = out.to_str() catch { _ => { return m } }
+    let _ = try { store_append_outbox(root, name, text)?; true } catch { _ => false }
     m
 }
 

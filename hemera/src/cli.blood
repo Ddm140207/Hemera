@@ -275,6 +275,10 @@ pub fn cli_main(root_explicit: str, want_json: bool, rest: Vec<str>) -> u8 needs
             if has_flag(rest, "--clear") {
                 return call_and_print(root, rpc_request(1u64, "actor.outbox.clear", name, "", "", "", jf))
             }
+            let ack_id = flag_value(rest, "--ack", "")
+            if ack_id.len() > 0u64 {
+                return call_and_print(root, rpc_request(1u64, "actor.outbox.ack", name, "", "", ack_id, jf))
+            }
             return call_and_print(root, rpc_request(1u64, "actor.outbox", name, "", "", "", jf))
         }
         if sub == "dlq" {
@@ -352,6 +356,9 @@ pub fn cli_main(root_explicit: str, want_json: bool, rest: Vec<str>) -> u8 needs
         }
         std.sys.Stdio.eprintln("error: unknown actors subcommand: $sub")
         return 2u8
+    }
+    if cmd == "verify" {
+        return call_and_print(root, rpc_request(1u64, "admin.verify", "", "", "", "", jf))
     }
     if cmd == "gc" {
         return call_and_print(root, rpc_request(1u64, "admin.gc", "", "", "", "", jf))

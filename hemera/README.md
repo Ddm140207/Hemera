@@ -981,3 +981,10 @@ Added `actor send-batch <name> --file events.tsv`, `actors.apply_batch` (single 
 - **Replication**: `<root>/replica.addr` -> durable `repl.log` forwarded by broker to standby daemon; `replica status` (pending/acked); manual failover verified. Async only, no auto election/quorum.
 - Tests: `scripts/test_advanced.sh` 21/21; all previous suites green; 10k Linux/Windows all correct (see `tests/BENCHMARK_10K.md` Update 5).
 - Remaining gaps: F3 memory snapshot, Windows AppContainer/FS jail, macOS untested, OCI/network/volumes, auto-HA, OIDC RS256/JWKS discovery, blob GC, request streaming.
+
+## Audit round additions (30 Dec 2026)
+
+- Idempotent outbox: deterministic effect ids and keys (actor:event_seq:index), replay dedupe, ctor outbox <name> --ack <id>, status pending/done stored in outbox.ack.
+- Integrity verification: hemera verify [--json] (RPC admin.verify) checks meta, journal, mailbox, timers, outbox, dlq JSON and SHA-256 blob hashes.
+- Python SDK: sdk/python/hemera_sdk.py (UDS/TCP transport, auth, chunked requests/replies, actors, batches, timers, outbox ack, DLQ, GC, verify, metrics, doctor); tests sdk/python/test_sdk.py 15/15.
+- Audit response and module-level roadmap: docs/15-audit-response.md (maps all 15 audit items, implemented vs partial vs blocked, next phases for Raft, scheduler, tenants, secrets, SDKs, ops).

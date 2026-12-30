@@ -326,18 +326,52 @@ pub fn store_load_outbox(root: str, name: str) -> Vec<OutboxEntry> needs { std.s
     let path = actor_aux_path(root, name, "outbox.log")
     if !(std.sys.Fs.exists(path)?) { return out }
     let text = std.sys.Fs.read_text(path) catch { _ => { return out } }
+    // Acked effect ids (append only; one u64 per line).
+    let ack_ids: Vec<u64> = Vec.new<u64>()
+    let ack_path = actor_aux_path(root, name, "outbox.ack")
+    if std.sys.Fs.exists(ack_path)? {
+        let atext = std.sys.Fs.read_text(ack_path) catch { _ => "" }
+        for al in atext.lines() {
+            let idv = std.num.parse_u64(al.trim()) ?? 0u64
+            if idv > 0u64 { ack_ids.push(idv) }
+        }
+    }
     for line in text.lines() {
         if line.trim().len() == 0u64 { continue }
         let e = try { std.json.decode<OutboxEntry>(line)? } catch { std.json.Bad { .. } => { continue } }
+        // Idempotent replay: deterministic effect ids make duplicates identical.
+        let dup = false
+        for j in 0..out.len() {
+            if out[j].id == e.id { dup = true; break }
+        }
+        if dup { continue }
+        for j in 0..ack_ids.len() {
+            if ack_ids[j] == e.id { e.status = "done".clone() }
+        }
         out.push(e)
     }
     out
+}
+
+pub fn store_ack_outbox(root: str, name: str, id: u64) -> bool needs { std.sys.Fs } {
+    let entries = store_load_outbox(root, name) catch { _ => return false }
+    let found = false
+    for i in 0..entries.len() {
+        if entries[i].id == id { found = true; break }
+    }
+    if !found { return false }
+    append_durable(actor_aux_path(root, name, "outbox.ack"), "${id}\n", std.os.SyncMode.Ordered) catch { _ => return false }
+    true
 }
 
 pub fn store_clear_outbox(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = actor_aux_path(root, name, "outbox.log")
     if std.sys.Fs.exists(path)? {
         std.sys.Fs.write(path, std.bytes.of_str(""))?
+    }
+    let apath = actor_aux_path(root, name, "outbox.ack")
+    if std.sys.Fs.exists(apath)? {
+        std.sys.Fs.write(apath, std.bytes.of_str(""))?
     }
 }
 
@@ -383,6 +417,104 @@ pub fn store_save_timers(root: str, name: str, timers: Vec<Timer>) needs { std.s
     let path = actor_aux_path(root, name, "timers.json")
     let text = std.json.encode(timers)
     std.sys.Fs.write_atomic(path, text) catch { _ => { return } }
+}
+
+fn blob_hash_file(path: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return "READ_ERROR".clone() }
+    let data = std.bytes.of_str(text)
+    let h = std.crypto.Sha256.new()
+    h.update(data.view_of())
+    std.enc.hex_32(h.finish())
+}
+
+/// Audit all durable actor data: metadata/journal/mailbox/timers/outbox/dlq JSON
+/// lines and content addressed blob hashes. Returns (actors, errors, messages).
+pub fn store_verify(root: str) -> (u64, u64, Vec<str>) needs { std.sys.Fs } {
+    let messages: Vec<str> = Vec.new<str>()
+    let names = store_list_actor_names(root) catch { _ => Vec.new<str>() }
+    let actors: u64 = names.len()
+    let errors: u64 = 0u64
+    for i in 0..names.len() {
+        let name = names[i]
+        let meta_ok = true
+        let m = try { store_load_meta(root, name)? } catch { _ => { errors += 1u64; messages.push("${name}: meta.json unreadable".clone()); ActorMeta {} } }
+        // resolve meta separately if load failed above: meta_ok flag unused
+        let _ = meta_ok
+        if m.state_blob.len() > 0u64 {
+            let bpath = std.path.join(std.path.join(root, "blobs"), m.state_blob)
+            let bexists = std.sys.Fs.exists(bpath) catch { _ => false }
+            if !bexists {
+                errors += 1u64
+                messages.push("${name}: missing state blob ${m.state_blob}".clone())
+            } else if blob_hash_file(bpath) != m.state_blob {
+                errors += 1u64
+                messages.push("${name}: corrupted state blob ${m.state_blob}".clone())
+            }
+        }
+        let jpath = actor_journal_path(root, name)
+        let has_j = std.sys.Fs.exists(jpath) catch { _ => false }
+        if has_j {
+            let jt = std.sys.Fs.read_text(jpath) catch { _ => "" }
+            let jl = 1u64
+            for line in jt.lines() {
+                if line.trim().len() == 0u64 { continue }
+                let ok = try { let _d = std.json.decode<ActorMeta>(line)?; true } catch { _ => false }
+                if !ok {
+                    errors += 1u64
+                    messages.push("${name}: journal.log line ${jl} corrupted".clone())
+                }
+                jl += 1u64
+            }
+        }
+        let mbpath = actor_mailbox_log_path(root, name)
+        let has_mb = std.sys.Fs.exists(mbpath) catch { _ => false }
+        if has_mb {
+            let mt = std.sys.Fs.read_text(mbpath) catch { _ => "" }
+            let ml = 1u64
+            for line in mt.lines() {
+                if line.trim().len() == 0u64 { continue }
+                let ok = try { let _e = std.json.decode<ActorEvent>(line)?; true } catch { _ => false }
+                if !ok {
+                    errors += 1u64
+                    messages.push("${name}: mailbox.log line ${ml} corrupted".clone())
+                }
+                ml += 1u64
+            }
+        }
+        let tpath = actor_aux_path(root, name, "timers.json")
+        let has_t = std.sys.Fs.exists(tpath) catch { _ => false }
+        if has_t {
+            let tt = std.sys.Fs.read_text(tpath) catch { _ => "" }
+            if tt.trim().len() > 0u64 {
+                let ok = try { let _ts = std.json.decode<Vec<Timer>>(tt)?; true } catch { _ => false }
+                if !ok {
+                    errors += 1u64
+                    messages.push("${name}: timers.json corrupted".clone())
+                }
+            }
+        }
+        let opath = actor_aux_path(root, name, "outbox.log")
+        let has_o = std.sys.Fs.exists(opath) catch { _ => false }
+        if has_o {
+            let ot = std.sys.Fs.read_text(opath) catch { _ => "" }
+            for line in ot.lines() {
+                if line.trim().len() == 0u64 { continue }
+                let ok = try { let _oe = std.json.decode<OutboxEntry>(line)?; true } catch { _ => false }
+                if !ok { errors += 1u64; messages.push("${name}: outbox.log corrupted line".clone()) }
+            }
+        }
+        let dpath = actor_aux_path(root, name, "dlq.log")
+        let has_d = std.sys.Fs.exists(dpath) catch { _ => false }
+        if has_d {
+            let dt = std.sys.Fs.read_text(dpath) catch { _ => "" }
+            for line in dt.lines() {
+                if line.trim().len() == 0u64 { continue }
+                let ok = try { let _de = std.json.decode<DeadLetter>(line)?; true } catch { _ => false }
+                if !ok { errors += 1u64; messages.push("${name}: dlq.log corrupted line".clone()) }
+            }
+        }
+    }
+    (actors, errors, messages)
 }
 
 /// Garbage-collect unreferenced state blobs under <root>/blobs. References are

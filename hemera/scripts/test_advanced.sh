@@ -228,7 +228,42 @@ TERM=$(cat "$LEASE.term" 2>/dev/null || echo 0)
 [ "${TERM:-0}" -ge 2 ] && ok "HA fencing term advanced ($TERM)" || bad "HA fencing term not advanced ($TERM)"
 kill -9 "$PH2" 2>/dev/null; wait "$PH2" 2>/dev/null; kill -9 "$PH1B" 2>/dev/null; wait "$PH1B" 2>/dev/null
 
-# ---------- 9. Linux read-jail test suite ----------
+# ---------- 9. Idempotent outbox ack + integrity verify ----------
+R="$TMP/verify"; mkdir -p "$R"
+"$EXE" --root "$R" init >/dev/null
+"$EXE" --root "$R" daemon >/dev/null 2>&1 & PIDS="$PIDS $!"; sleep 0.7
+"$EXE" --root "$R" actor create ob1 --adapter builtin:counter >/dev/null
+printf 'inc\t{"by":1}\nemit\t{"event":"pay","amount":10}\n' > "$TMP/ob1.tsv"
+"$EXE" --root "$R" actor send-batch ob1 --file "$TMP/ob1.tsv" >/dev/null
+"$EXE" --root "$R" actor run ob1 >/dev/null
+python3 - "$R" <<'PY'
+import sys
+p = sys.argv[1] + "/actors/ob1/outbox.log"
+line = open(p).read().splitlines()[0]
+open(p, "a").write(line + "\n")  # simulate replay duplicate
+PY
+OBJ=$("$EXE" --root "$R" actor outbox ob1 --json)
+KEY=$(echo "$OBJ" | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d), d[0]['idempotency_key'], d[0]['status'])")
+check "outbox dedupes replay by deterministic idempotency key" "$KEY" "1 ob1:2:0 pending"
+EID=$(echo "$OBJ" | python3 -c "import json,sys; print(json.load(sys.stdin)[0]['id'])")
+"$EXE" --root "$R" actor outbox ob1 --ack "$EID" >/dev/null
+ST=$("$EXE" --root "$R" actor outbox ob1 --json | python3 -c "import json,sys; print(json.load(sys.stdin)[0]['status'])")
+check "outbox ack marks effect done" "$ST" "done"
+V=$("$EXE" --root "$R" verify --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['ok'], d['errors'])")
+check "verify clean root passes" "$V" "True 0"
+python3 - "$R" <<'PY'
+import sys
+open(sys.argv[1] + "/big.tsv", "w").write('add\t{"text":"' + "Z" * 10000 + '"}\n')
+PY
+"$EXE" --root "$R" actor create big1 --adapter builtin:notes >/dev/null
+"$EXE" --root "$R" actor send-batch big1 --file "$R/big.tsv" >/dev/null
+"$EXE" --root "$R" actor run big1 >/dev/null
+BLOB=$(ls "$R/blobs" | head -n 1)
+printf 'CORRUPT' > "$R/blobs/$BLOB"
+V2=$("$EXE" --root "$R" verify --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['ok'], d['errors'] > 0, 'corrupted' in ' '.join(d['messages']))")
+check "verify detects corrupted state blob" "$V2" "False True True"
+
+# ---------- 10. Linux read-jail test suite ----------
 if bash "$REPO/c/test_read_jail.sh" > "$TMP/rj.log" 2>&1; then
   ok "read-jail suite 8/8"
 else

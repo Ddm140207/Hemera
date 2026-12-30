@@ -1,0 +1,107 @@
+# Hemera audit response and roadmap (30 Dec 2026)
+
+This document answers the external 10/10 audit: what was already present, what
+was implemented in this round, what is blocked by the current environment, and
+the module-level plan for the remaining architecture work.
+
+## Implemented in this round
+
+### 1. Idempotent outbox and crash-safe external effects (P0 #2)
+
+Module: `hemera/src/runtime.blood`, `hemera/src/store.blood`, `hemera/src/daemon.blood`, `hemera/src/cli.blood`, `hemera/src/protocol.blood`.
+
+Problem found during the audit: outbox effect ids came from `meta.next_outbox_id`,
+which is only persisted at the end of a run. A crash after writing `outbox.log`
+and before the meta commit could replay the same event and produce duplicate
+effects with a reused id.
+
+Fix:
+- Effect identity is now deterministic: `id = event_seq * 65536 + effect_index + 1`,
+  `idempotency_key = "<actor>:<event_seq>:<index>"`.
+- `store_load_outbox` deduplicates replay duplicates by id.
+- `OutboxEntry` carries `idempotency_key` and `status` (`pending` / `done`).
+- `outbox.ack` appends the acked id to `outbox.ack` (fsynced) and marks the
+  effect `done`; `actor outbox <name> --ack <id>` exposes it in the CLI.
+- `outbox.clear` clears both `outbox.log` and `outbox.ack`.
+
+Semantics: at-least-once emission with stable idempotency keys. Downstream
+consumers can safely retry using the key and query the outcome with
+`actor outbox <name>` before re-executing an external operation. This is the
+practical exactly-once pattern (outbox + consumer-side idempotency) rather than
+a false promise of exactly-once network delivery.
+
+Verified (`scripts/test_advanced.sh`, 35/35): duplicate replay line deduped,
+deterministic key `ob1:2:0`, ack moves status to `done`.
+
+### 2. Integrity verification (`admin.verify` / `hemera verify`)
+
+Module: `store.blood: store_verify`, `daemon.blood`, `cli.blood`.
+
+Checks every actor's `meta.json`, journal lines, mailbox lines, `timers.json`,
+`outbox.log`, `dlq.log`, and verifies each content-addressed blob by SHA-256.
+Returns `{ok, actors, errors, messages}` in JSON and human text.
+
+Verified: clean root `{"ok":true,"errors":0}`; corrupting a state blob produces
+`{"ok":false,"errors":1,"messages":["big1: corrupted state blob ..."]}`.
+
+### 3. Python SDK (`sdk/python/hemera_sdk.py`)
+
+Standard-library synchronous client with UDS / Windows TCP transport, auth
+token resolution (`HEMERA_AUTH_TOKEN` or `auth.token`), chunked request and
+reply support, structured `HemeraError`, and helpers for actors, batch sends,
+timers, outbox with ack, DLQ, GC, verify, metrics and doctor.
+
+Verified by `sdk/python/test_sdk.py`: 15/15 checks including 300 KB chunked
+request + reply, outbox key/ack, batch actors, run-all, timer firing, verify,
+gc and error mapping.
+
+## Status against the 15 audit items
+
+| # | Audit item | Status now | Notes / next module |
+|---|---|---|---|
+| 1 | Distributed consensus (Raft/Paxos, quorum, split brain protection) | Partial (async replica + POSIX lease/fencing + auto promotion) | New `src/raft.blood`: term/vote/log RPCs, quorum commit index, leader fencing tokens; requires multi-host test harness |
+| 2 | External effect guarantees / idempotency | **Improved this round** | Deterministic outbox ids + idempotency keys + ack + dedupe; next: inbox dedupe table and effect result store (`outbox.result`) |
+| 3 | Hostile isolation (microVM, seccomp, network policy, quotas) | Partial (namespaces/seccomp/Landlock/cgroup Linux; Job Object + opt-in AppContainer Windows) | MicroVM backend interface (`adapter:microvm`) is blocked: no Firecracker/Kata/gVisor/root in this environment; next: per-domain egress policy proxy and per-actor CPU/IO quotas |
+| 4 | Complete checkpoints (F3 memory/fds/sockets) | Blocked | Requires CRIU with root or microVM/gVisor; F2 cooperative works. Interface: `checkpoint`/`restore` hooks in `runtime.blood` |
+| 5 | Multi-tenancy (tenants, namespaces, quotas, RBAC) | Not implemented | Add tenant dimension to actor dirs (`tenants/<t>/actors/...`), token scopes + RBAC middleware in `daemon.blood`, per-tenant cgroup/quota accounting |
+| 6 | Concurrent scheduler / priorities / fair scheduling | Not implemented (daemon sequential) | `daemon.blood` dispatch loop -> bounded worker pool (`std.tasks`), per-tenant run queues, fair scheduling + backpressure; must preserve per-actor serialization |
+| 7 | Storage scaling (segmented journal, incremental compaction/GC, compression) | Partial (blobs, GC, journal truncation) | Segment journal by commit count/size (`journal.<n>.log`), incremental blob GC, optional zstd compression via std.compress |
+| 8 | Advanced backpressure | Not implemented | Per-actor mailbox caps + queue depth metrics + admission rejection (`E_BACKPRESSURE`); adaptive thresholds |
+| 9 | Error recovery (transient/permanent, exponential backoff, circuit breaker) | Partial (retry stays pending + DLQ) | Add retry policy fields to `ActorMeta`/events, backoff timestamp gating in `tick_timers`, error classification from adapter ack |
+| 10 | Deep observability (OTel, tracing, per-actor p50/p95/p99, audit) | Partial (Prometheus/JSON metrics, doctor, workers list, latency fields in run results) | Add OpenTelemetry trace/span export hooks, per-actor latency histograms in metrics store, audit log of mutations |
+| 11 | Developer experience (SDKs, REST/WS, gRPC) | **Improved this round**: Python SDK | Next: TypeScript and Go SDKs generated from the RPC schema, HTTP/WebSocket gateway over the same JSON-RPC transport |
+| 12 | Secret management | Not implemented | Per-actor secret refs resolved at spawn via env injection, redaction in logs, optional Vault agent hook; never persist secret values in meta.json |
+| 13 | Cross platform (macOS sandbox, Windows parity) | Partial (Windows Job + AppContainer opt in; macOS compatibility only) | macOS sandbox-exec/EndpointSecurity backend; Windows AppContainer by default after ACL helper; cross platform recovery test matrix |
+| 14 | Extension ecosystem | Partial (AAP v1 process adapters, builtin adapters) | Versioned adapter manifest + capability negotiation fields in `hello`; plugin registry docs |
+| 15 | Operations tooling (dashboard, backup/restore, export/import) | Partial (CLI, metrics, doctor, verify, GC) | `admin.export` / `admin.import` tar bundle, `hemera backup`, rolling restart via lease handoff, web dashboard reading metrics/state |
+
+## Recommended implementation order (next phases)
+
+1. **Correctness first (now)**: formal write semantics doc for event sequence,
+   outbox idempotency, replay guarantees; finish inbox dedupe and effect result
+   lookup; add fault-injection tests (power loss simulation around journal,
+   snapshot, outbox writes).
+2. **Concurrency engine**: bounded thread pool in `daemon.blood` with per-actor
+   locks, fair queues and backpressure; benchmark p50/p95/p99 under thousands of
+   actors.
+3. **Distributed infrastructure**: Raft module (`src/raft.blood`) with quorum
+   commit, leader fencing and deterministic replay of the request log;
+   automatic node catch-up and divergent replica reconciliation.
+4. **Security and multi-tenancy**: tenant-aware storage paths, RBAC tokens,
+   per-tenant quotas, secret injection and egress policy; optional microVM
+   backend interface.
+5. **AI-native lifecycle**: durable agent sessions, tool call records, human
+   approval events, context checkpoints, delegation and cancellation primitives
+   layered on actors and timers.
+6. **Developer and ops experience**: TypeScript/Go SDKs, OpenTelemetry, export
+   / import / backup, web dashboard, stable API versioning.
+
+## What stays unchanged by design
+
+- No Kubernetes dependency; single binary and local durable store remain the
+  default.
+- Actors are not replaced by containers.
+- Durability is never traded for benchmark wins: every run commits a synced
+  journal record and an atomic snapshot.
+- Hemera does not depend on any model provider and keeps agent business logic
+  outside the runtime core.

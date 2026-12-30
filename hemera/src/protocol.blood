@@ -74,6 +74,8 @@ pub struct OutboxEntry {
     pub event_seq: u64 = 0,
     pub payload: str = "",
     pub created_ns: u64 = 0,
+    pub idempotency_key: str = "",
+    pub status: str = "pending",
 }
 
 /// A dead-lettered event moved out of the pending mailbox after repeated failure.
