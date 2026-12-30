@@ -155,3 +155,10 @@ This is the reference protocol layer for hemera/src/raft.blood; wiring it into t
 - Verified by scripts/test_parallel.sh: 8 actors with a 0.4 s sleep adapter and --workers 4 finish in 1068 ms (sequential would be >= 3200 ms), processed 8/8, errors 0.
 - Honest note: the concurrent scheduler currently lives in the Python worker pool prototype using the Blood __worker entry point; moving the same pool loop into the daemon accept loop in Blood is still pending, and daemon 
 un-all remains sequential for safety.
+
+## Round 7: concurrent fair scheduler inside daemon.blood (#6) and Raft request log integration (#1)
+
+- **#6 daemon scheduler**: ctors.run_batch in hemera/src/daemon.blood now deduplicates actors and executes chunks of up to HEMERA_MAX_CONCURRENCY (default 4, cap 32) worker processes via the internal hemera __worker <root> <actor> entry point, using Blood linear Vec.new_linear/push_linear/pop_linear/into_empty for PipeChild handles. Verified by scripts/test_daemon_parallel.sh: 8 actors with 0.4 s sleep adapters via hemera run-all --json finish in **1031 ms** (sequential >= 3200 ms), 8/8 processed, 0 errors. All regression suites stay green (149/117/49/39).
+- **#1 Raft request log integration**: xperiments/test_raft_daemon_log.py (7/7) starts a real Hemera daemon, captures real mutating RPCs in 
+epl.log, commits each line through a 3 node Raft cluster (leader election, majority commit, follower catch up), then kills the Raft leader, commits more daemon mutations under the new leader/term, and finally removes quorum proving new daemon mutations cannot commit without majority. Persistence and fencing remain verified by xperiments/test_raft.py (11/11).
+- Remaining environment blocked: #3 microVM backend (no root/runtime), #4 F3 CRIU/VM memory, #13 macOS sandbox (no Apple hardware).

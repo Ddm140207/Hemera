@@ -700,15 +700,62 @@ fn dispatch(root: str, req: RpcRequest, allow_trusted: bool) -> RpcResponse need
                 }
             }
         }
+        // Fair bounded concurrent scheduler: actors are deduplicated and run in
+        // chunks of up to HEMERA_MAX_CONCURRENCY worker processes (default 4,
+        // cap 32). Each worker calls run_actor for one actor; the caller still
+        // receives one combined JSON response.
+        let conc = std.num.parse_u64(std.sys.Env.var_non_empty("HEMERA_MAX_CONCURRENCY") ?? "4") ?? 4u64
+        if conc == 0u64 { conc = 1u64 }
+        if conc > 32u64 { conc = 32u64 }
+        let uniq: Vec<str> = Vec.new<str>()
+        for i in 0..names.len() {
+            let dup = false
+            for j in 0..uniq.len() {
+                if uniq[j] == names[i] { dup = true; break }
+            }
+            if !dup { uniq.push(names[i].clone()) }
+        }
+        let exe = if is_windows_target() {
+            "hemera.exe".clone()
+        } else {
+            let e = try { std.sys.Fs.read_link("/proc/self/exe")? } catch { _ => "" }
+            if e.len() > 0u64 { e } else { "hemera".clone() }
+        }
         let results: Vec<RunResult> = Vec.new<RunResult>()
         let errored: u64 = 0u64
-        for i in 0..names.len() {
-            let res = run_actor(root, names[i]) catch { _ => { continue } }
-            if res.status == "ERROR" {
-                errored += 1u64
-            } else {
-                results.push(res)
+        let idx = 0u64
+        while idx < uniq.len() {
+            let end = if idx + conc < uniq.len() { idx + conc } else { uniq.len() }
+            let children: Vec<std.sys.PipeChild> = Vec.new_linear<std.sys.PipeChild>()
+            let w = idx
+            while w < end {
+                let c = std.sys.command(exe.clone())
+                std.sys.arg(mut c, "__worker")
+                std.sys.arg(mut c, root)
+                std.sys.arg(mut c, uniq[w].clone())
+                c.stderr = std.sys.Stream.Null
+                let child = std.sys.spawn_stdin(c) catch { _ => { w += 1u64; continue } }
+                children.push_linear(move child)
+                w += 1u64
             }
+            while children.len() > 0u64 {
+                let ch = try { children.pop_linear()? } catch { _ => { break } }
+                let out = ch.close() catch { _ => { errored += 1u64; continue } }
+                let ls = out.stdout.lines()
+                if ls.len() == 0u64 { errored += 1u64; continue }
+                let first_line = ls[0u64]
+                let res = std.json.decode<RunResult>(first_line) catch { std.json.Bad { .. } => { errored += 1u64; continue } }
+                if res.status == "ERROR" && res.processed == 0u64 && res.error.len() > 0u64 {
+                    errored += 1u64
+                } else {
+                    results.push(res)
+                }
+            }
+            match children.into_empty() {
+                .Ok(_) => (),
+                .Err(rem) => { rem.drain_with({ move c => { c.abort() } }) },
+            }
+            idx = end
         }
         if want_json {
             return ok_resp(id, std.json.encode(results))
