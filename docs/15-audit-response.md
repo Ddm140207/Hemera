@@ -114,3 +114,12 @@ gc and error mapping.
 - **Backup and restore operations (#15 partial)**: scripts/hemera_backup.py backup <root> <out.tar.gz> and 
 estore <in.tar.gz> <root> (safe path check, skips live sockets, gzip tar). Verified: backup -> restore into a fresh root -> daemon starts -> actor state and reply identical -> erify ok.
 - **Audit status update**: #1 Raft blocked by multi host scope, #3 microVM blocked by no root/runtime, #4 F3 blocked by CRIU/root, #5 tenants and #6 concurrent scheduler and #12 secrets and #13 macOS sandbox remain open as documented in the roadmap above.
+
+## Round 3 additions: retries, secrets, plugin capabilities
+
+- **Retries, backoff and circuit breaker (#9)**: Manifest/ActorMeta fields max_attempts, 
+etry_backoff_ms, ttempts, 
+ext_retry_ns, last_error_kind, circuit_open. Errors are classified permanent vs transient; exponential backoff (capped at 60 s); max attempts opens a circuit; ctor.run returns E_BACKOFF or E_CIRCUIT_OPEN; hemera actor retry <name> resets the retry state. Verified: 3 failed attempts reach circuit open, immediate runs rejected with backoff/circuit codes, manual retry resets attempts.
+- **Per actor secrets (#12)**: hemesa secret set|list|rm, manifest flag --secrets A,B, ActorMeta.secrets stores names only; runtime injects NAME=value into the adapter process environment from <root>/secrets/<NAME> at spawn; pool is bypassed for secret bearing actors so env injection is explicit. Meta snapshots never contain secret values. Verified: probe script received API_KEY=sk-super-secret; grep on meta.json found 0 occurrences.
+- **Plugin registry and capabilities (#14)**: plugins/registry.json versioned catalog (builtins, process-python, storage-local, auth-oidc, tls-front); dmin.capabilities / hemera capabilities returns protocol, AAP version, builtins, adapters and plugins from <root>/plugins.json. Verified with empty and custom plugin lists.
+- Still open from the 15 item audit: distributed Raft consensus (#1), microVM backend (#3), F3 memory checkpoints (#4), multi tenancy/RBAC with per tenant quotas (#5), concurrent fair scheduler (#6), macOS sandbox (#13). These require either multi host test infrastructure or root/microVM capabilities, or a larger scheduler and auth refactor.

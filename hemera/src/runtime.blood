@@ -221,6 +221,13 @@ pub fn run_actor(root: str, name: str) -> RunResult needs { std.sys.Fs, std.sys.
     }
 
     let m = meta
+    if m.circuit_open {
+        return RunResult { name: name.clone(), processed: 0u64, generation: m.generation, status: m.status.clone(), wake_us: 0u64, checkpoint_us: 0u64, processed_bytes: 0u64, error: "circuit open (max attempts reached); use actor retry" }
+    }
+    let now_g = now_ns()
+    if m.max_attempts > 0u64 && m.next_retry_ns > now_g {
+        return RunResult { name: name.clone(), processed: 0u64, generation: m.generation, status: m.status.clone(), wake_us: 0u64, checkpoint_us: 0u64, processed_bytes: 0u64, error: "" }
+    }
     // Fidelity contract:
     //   F0 logical / F1 workspace / F2 process (cooperative checkpoint).
     //   F2 is supported by builtin actors and AAP process adapters: their full
@@ -290,6 +297,10 @@ fn finish_run(root: str, name: str, move m: ActorMeta, processed: u64, wake_us: 
             m.next_seq = m.last_processed_seq + 1u64
         }
         m.state_bytes = m.state.len()
+        m.attempts = 0u64
+        m.next_retry_ns = 0u64
+        m.last_error_kind = "".clone()
+        m.circuit_open = false
         m.last_wake_us = wake_us
         m.updated_ns = now_ns()
         // Single synced commit: flushes this final record and every deferred
@@ -362,6 +373,24 @@ fn run_builtin(root: str, name: str, move m: ActorMeta, pending: Vec<ActorEvent>
 fn record_error(root: str, name: str, move m: ActorMeta, message: str) -> RunResult needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     m.status = "SUSPENDED".clone()
     m.last_error = message.clone()
+    m.attempts += 1u64
+    // Error classification: malformed/permanent protocol errors vs transient failures.
+    let permanent = message.contains("malformed") || message.contains("invalid") || message.contains("unknown adapter") || message.contains("did not say ready") || message.contains("fidelity")
+    if permanent {
+        m.last_error_kind = "permanent".clone()
+    } else {
+        m.last_error_kind = "transient".clone()
+    }
+    if m.max_attempts > 0u64 && m.attempts >= m.max_attempts {
+        m.circuit_open = true
+        m.next_retry_ns = 0u64
+    } else if m.retry_backoff_ms > 0u64 {
+        let shift = if m.attempts > 10u64 { 10u64 } else { m.attempts - 1u64 }
+        let mult = 1u64 << shift
+        let mut_backoff = m.retry_backoff_ms * mult
+        if mut_backoff > 60_000u64 { mut_backoff = 60_000u64 }
+        m.next_retry_ns = now_ns() + mut_backoff * 1_000_000u64
+    }
     m.updated_ns = now_ns()
     let committed = store_commit(root, name, m)?
     RunResult {
@@ -404,6 +433,9 @@ fn run_process(root: str, name: str, move m: ActorMeta, pending: Vec<ActorEvent>
         if !disabled && pbin.len() > 0u64 && (try { std.sys.Fs.exists(psock)? } catch { _ => false }) && (try { std.sys.Fs.exists(pbin)? } catch { _ => false }) {
             pool_ok = true
         }
+    }
+    if m.secrets.len() > 0u64 {
+        pool_ok = false
     }
     let cmd: std.sys.Command = if pool_ok && win_os {
         let pbin2 = pool_binary_win() catch { _ => "bin\\hemepool.exe" }
@@ -501,6 +533,20 @@ fn run_process(root: str, name: str, move m: ActorMeta, pending: Vec<ActorEvent>
         c
     }
     cmd.stderr = std.sys.Stream.Null
+    if m.secrets.len() > 0u64 {
+        let envs: Vec<str> = Vec.new<str>()
+        for eb in std.os.environ_bytes() {
+            let es = try { eb.to_str()? } catch { _ => continue }
+            envs.push(es)
+        }
+        for i in 0..m.secrets.len() {
+            let sname = m.secrets[i].clone()
+            let spath = std.path.join(std.path.join(root, "secrets"), sname.clone())
+            let sval = try { std.sys.Fs.read_text(spath)? } catch { _ => "" }
+            envs.push("${sname}=${sval.trim()}")
+        }
+        cmd.env = Option.Some(envs)
+    }
     let child: std.sys.PipeChild = std.sys.spawn_stdin(cmd)?
     let t_wake0 = now_ns()
 

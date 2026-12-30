@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "catalog_version": "0.1.0",
+  "runtime_protocol": 1,
+  "aap_protocol": 1,
+  "plugins": [
+    {"name": "builtin:notes", "version": "1.0.0", "kind": "adapter", "stability": "builtin"},
+    {"name": "builtin:counter", "version": "1.0.0", "kind": "adapter", "stability": "builtin"},
+    {"name": "builtin:echo", "version": "1.0.0", "kind": "adapter", "stability": "builtin"},
+    {"name": "process-python", "version": "1.0.0", "kind": "adapter", "protocol": "aap-1", "entry": "adapters/python_adapter.py"},
+    {"name": "storage-local", "version": "1.0.0", "kind": "storage", "stability": "stable"},
+    {"name": "auth-oidc", "version": "1.0.0", "kind": "security", "algorithms": ["EdDSA", "RS256"]},
+    {"name": "tls-front", "version": "1.0.0", "kind": "transport", "protocol": "TLS1.2+"}
+  ]
+}

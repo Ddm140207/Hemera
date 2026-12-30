@@ -160,11 +160,18 @@ fn build_manifest_text(rest: Vec<str>, name: str) -> str needs { std.sys.Fs } fa
     let mem = parse_u64_arg(rest, "--memory-mb", 256u64)
     let pids = parse_u64_arg(rest, "--pids-max", 64u64)
     let max_pending = parse_u64_arg(rest, "--max-pending", 0u64)
+    let max_attempts = parse_u64_arg(rest, "--max-attempts", 0u64)
+    let retry_backoff = parse_u64_arg(rest, "--retry-backoff-ms", 0u64)
+    let secrets: Vec<str> = Vec.new<str>()
+    for s in flag_value(rest, "--secrets", "").split(",") {
+        let st = s.trim()
+        if st.len() > 0u64 { secrets.push(st.clone()) }
+    }
     let m = Manifest {
         schema: 1u64, name: name.clone(), adapter: adapter, command: command,
         fidelity_require: req_f.clone(), fidelity_prefer: prefer, fallback: fallback,
         on_degrade: on_degrade, idle_timeout_s: idle, memory_mb: mem, pids_max: pids, workspace: true,
-        max_pending: max_pending,
+        max_pending: max_pending, max_attempts: max_attempts, retry_backoff_ms: retry_backoff, secrets: secrets,
     }
     std.json.encode(m)
 }
@@ -289,6 +296,9 @@ pub fn cli_main(root_explicit: str, want_json: bool, rest: Vec<str>) -> u8 needs
             }
             return call_and_print(root, rpc_request(1u64, "actor.dlq", name, "", "", "", jf))
         }
+        if sub == "retry" {
+            return call_and_print(root, rpc_request(1u64, "actor.retry", name, "", "", "", jf))
+        }
         if sub == "deadletter" {
             return call_and_print(root, rpc_request(1u64, "actor.deadletter", name, "", "", "", jf))
         }
@@ -357,6 +367,43 @@ pub fn cli_main(root_explicit: str, want_json: bool, rest: Vec<str>) -> u8 needs
             return if bad { 1u8 } else { 0u8 }
         }
         std.sys.Stdio.eprintln("error: unknown actors subcommand: $sub")
+        return 2u8
+    }
+    if cmd == "capabilities" {
+        return call_and_print(root, rpc_request(1u64, "admin.capabilities", "", "", "", "", jf))
+    }
+    if cmd == "secret" {
+        let sub = if rest.len() > 1u64 { rest[1].clone() } else { "".clone() }
+        let sdir = std.path.join(root, "secrets")
+        if sub == "list" {
+            let names: Vec<str> = Vec.new<str>()
+            if (try { std.sys.Fs.exists(sdir)? } catch { _ => false }) {
+                let entries = std.sys.Fs.list(sdir) catch { _ => Vec.new() }
+                for e in entries { names.push(e.name.clone()) }
+            }
+            if want_json { std.sys.Stdio.write_out("${std.json.encode(names)}\n") ?? () } else {
+                let text = ""
+                for i in 0..names.len() { text.push("${names[i]}\n") }
+                std.sys.Stdio.write_out(text) ?? ()
+            }
+            return 0u8
+        }
+        if sub == "set" && rest.len() > 3u64 {
+            let sname = rest[2].clone()
+            let sval = rest[3].clone()
+            if !valid_name(sname) { std.sys.Stdio.eprintln("error: invalid secret name"); return 2u8 }
+            std.sys.Fs.make_dir_all(sdir) catch { _ => () }
+            std.sys.Fs.write_atomic(std.path.join(sdir, sname), sval) catch { _ => () }
+            std.sys.Stdio.write_out("secret ${sname} stored\n") ?? ()
+            return 0u8
+        }
+        if sub == "rm" && rest.len() > 2u64 {
+            let sname = rest[2].clone()
+            let _ = try { std.sys.Fs.remove(std.path.join(sdir, sname))?; false } catch { _ => true }
+            std.sys.Stdio.write_out("secret ${sname} removed\n") ?? ()
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("error: usage: hemera secret set <name> <value> | list | rm <name>")
         return 2u8
     }
     if cmd == "compact" {

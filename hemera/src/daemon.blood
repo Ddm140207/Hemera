@@ -53,13 +53,17 @@ fn actor_view(root: str, meta: ActorMeta) -> ActorView needs { std.sys.Fs } fail
         idle_timeout_s: meta.idle_timeout_s,
         last_checkpoint_us: meta.last_checkpoint_us,
         last_wake_us: meta.last_wake_us,
+        attempts: meta.attempts,
+        next_retry_ns: meta.next_retry_ns,
+        last_error_kind: meta.last_error_kind.clone(),
+        circuit_open: meta.circuit_open,
         created_ns: meta.created_ns,
         updated_ns: meta.updated_ns,
     }
 }
 
 fn view_text(v: ActorView) -> str {
-    "name: ${v.name}\nid: ${v.id}\nadapter: ${v.adapter}\nstatus: ${v.status}\ngeneration: ${v.generation}\npending_events: ${v.pending_events}\nevents_processed: ${v.events_processed}\nfidelity_required: ${v.fidelity_required}\nfidelity_actual: ${v.fidelity_actual}\ndegraded_count: ${v.degraded_count}\nstate_bytes: ${v.state_bytes}\nlast_wake_us: ${v.last_wake_us}\nlast_checkpoint_us: ${v.last_checkpoint_us}\nlast_error: ${v.last_error}\nlast_reply: ${v.last_reply}\n"
+    "name: ${v.name}\nid: ${v.id}\nadapter: ${v.adapter}\nstatus: ${v.status}\ngeneration: ${v.generation}\npending_events: ${v.pending_events}\nevents_processed: ${v.events_processed}\nfidelity_required: ${v.fidelity_required}\nfidelity_actual: ${v.fidelity_actual}\ndegraded_count: ${v.degraded_count}\nstate_bytes: ${v.state_bytes}\nlast_wake_us: ${v.last_wake_us}\nlast_checkpoint_us: ${v.last_checkpoint_us}\nattempts: ${v.attempts}\nnext_retry_ns: ${v.next_retry_ns}\nlast_error_kind: ${v.last_error_kind}\ncircuit_open: ${v.circuit_open}\nlast_error: ${v.last_error}\nlast_reply: ${v.last_reply}\n"
 }
 
 fn run_result_text(r: RunResult) -> str {
@@ -633,6 +637,22 @@ fn dispatch(root: str, req: RpcRequest, allow_trusted: bool) -> RpcResponse need
         }
         return ok_resp(id, "checked ${names.len()} actors: ${ran} had work, $total_processed events processed, $errored failed")
     }
+    if req.method == "actor.retry" {
+        let m = try { store_load_meta(root, req.name)? } catch { _ => { return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}") } }
+        m.attempts = 0u64
+        m.next_retry_ns = 0u64
+        m.last_error_kind = "".clone()
+        m.circuit_open = false
+        m.last_error = "".clone()
+        m.updated_ns = now_ns()
+        try { store_save_meta(root, req.name, m)? } catch { _ => { return err_resp(id, "E_IO", "could not persist actor record") } }
+        return ok_resp(id, if want_json { "{\"retry\":true}" } else { "retry state cleared for ${req.name}" })
+    }
+    if req.method == "admin.capabilities" {
+        let plugins_text = try { std.sys.Fs.read_text(std.path.join(root, "plugins.json"))? } catch { _ => "[]" }
+        let out = "{\"protocol\":1,\"aap\":1,\"streaming\":1,\"builtins\":[\"builtin:notes\",\"builtin:counter\",\"builtin:echo\"],\"adapters\":[\"process\"],\"plugins\":${plugins_text}}"
+        return ok_resp(id, out)
+    }
     if req.method == "admin.compact" {
         let (checked, truncated, freed) = store_compact_journals(root)
         if want_json {
@@ -798,6 +818,14 @@ fn dispatch(root: str, req: RpcRequest, allow_trusted: bool) -> RpcResponse need
     if req.method == "actor.run" || req.method == "actor.resume" {
         if !(try { store_actor_exists(root, req.name)? } catch { _ => { false } }) {
             return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}")
+        }
+        let pre = try { store_load_meta(root, req.name)? } catch { _ => ActorMeta {} }
+        if pre.circuit_open {
+            return err_resp(id, "E_CIRCUIT_OPEN", "actor ${req.name} circuit open after ${pre.attempts} attempts; inspect and run actor retry")
+        }
+        if pre.max_attempts > 0u64 && pre.next_retry_ns > now_ns() {
+            let wait_ms = (pre.next_retry_ns - now_ns()) / 1_000_000u64
+            return err_resp(id, "E_BACKOFF", "actor ${req.name} retry backoff active for ${wait_ms} ms")
         }
         let res = try { run_actor(root, req.name)? } catch {
             std.sys.IoError { .. } => { let _ = try { recover_actors(root)? } catch { _ => 0u64 }; return err_resp(id, "E_IO", "storage error while running actor") },

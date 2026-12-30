@@ -17,6 +17,9 @@ pub struct Manifest {
     pub pids_max: u64 = 64,
     pub workspace: bool = true,
     pub max_pending: u64 = 0,
+    pub max_attempts: u64 = 0,
+    pub retry_backoff_ms: u64 = 0,
+    pub secrets: Vec<str> = [],
 }
 
 /// A durable event in an actor's mailbox.
@@ -64,6 +67,13 @@ pub struct ActorMeta {
     pub state_bytes: u64 = 0,
     pub workspace_bytes: u64 = 0,
     pub max_pending: u64 = 0,
+    pub max_attempts: u64 = 0,
+    pub retry_backoff_ms: u64 = 0,
+    pub attempts: u64 = 0,
+    pub next_retry_ns: u64 = 0,
+    pub last_error_kind: str = "",
+    pub circuit_open: bool = false,
+    pub secrets: Vec<str> = [],
     pub last_reply: str = "",
     pub next_outbox_id: u64 = 1,
     pub commit_seq: u64 = 0,
@@ -193,6 +203,10 @@ pub struct ActorView {
     pub idle_timeout_s: u64 = 0,
     pub last_checkpoint_us: u64 = 0,
     pub last_wake_us: u64 = 0,
+    pub attempts: u64 = 0,
+    pub next_retry_ns: u64 = 0,
+    pub last_error_kind: str = "",
+    pub circuit_open: bool = false,
     pub created_ns: u64 = 0,
     pub updated_ns: u64 = 0,
 }

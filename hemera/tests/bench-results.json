@@ -1,6 +1,6 @@
 {
   "env": {
-    "timestamp_utc": "2026-12-30T22:25:08Z",
+    "timestamp_utc": "2026-12-30T22:32:12Z",
     "kernel": "6.6.87.2-microsoft-standard-WSL2",
     "nproc": 14,
     "distro": "Ubuntu 24.04.5 LTS",
@@ -13,21 +13,21 @@
     "count": 1000,
     "requested": 1000,
     "adapter": "builtin:counter",
-    "total_ms": 6274.072,
-    "avg_ms_per_actor": 6.2741,
-    "actors_per_sec": 159.39,
+    "total_ms": 9079.41,
+    "avg_ms_per_actor": 9.0794,
+    "actors_per_sec": 110.14,
     "create_errors": 0,
     "list_verified_count": 1000,
-    "list_time_ms": 18.972
+    "list_time_ms": 16.961
   },
   "notes_200_batch": {
     "events": 200,
-    "send_ms": 1446.877,
-    "run_ms": 12.18,
-    "batch_events_per_sec_run": 16420.36,
-    "batch_events_per_sec_end_to_end": 137.07,
+    "send_ms": 1407.554,
+    "run_ms": 6.598,
+    "batch_events_per_sec_run": 30312.22,
+    "batch_events_per_sec_end_to_end": 141.43,
     "wake_us": 17,
-    "checkpoint_us": 4014,
+    "checkpoint_us": 1552,
     "processed": 200,
     "reply_added": "batch-0200",
     "reply_count": 200,
@@ -40,183 +40,183 @@
     "samples": 20,
     "percentile_method": "linear interpolation on sorted sample: index=(n-1)*p (NumPy/R type 7)",
     "wake_us": {
-      "min": 11,
-      "median": 12.5,
-      "p50": 12.5,
-      "p95": 15.1,
-      "max": 17
+      "min": 10,
+      "median": 13.0,
+      "p50": 13.0,
+      "p95": 16.15,
+      "max": 19
     },
     "checkpoint_us": {
-      "min": 1183,
-      "median": 1405.0,
-      "p50": 1405.0,
-      "p95": 2435.1,
-      "max": 2855
+      "min": 1037,
+      "median": 1285.0,
+      "p50": 1285.0,
+      "p95": 1811.9,
+      "max": 3615
     },
     "wake_us_values": [
-      12,
+      10,
+      10,
+      11,
+      10,
       11,
       11,
       11,
-      11,
-      11,
       12,
-      12,
-      12,
-      12,
-      14,
-      13,
-      14,
-      13,
-      14,
       15,
-      14,
-      15,
-      14,
-      17
+      13,
+      13,
+      13,
+      12,
+      13,
+      13,
+      13,
+      13,
+      16,
+      19,
+      14
     ],
     "checkpoint_us_values": [
-      1519,
-      1183,
-      1508,
-      1349,
-      1384,
-      1240,
-      1456,
-      1712,
-      1409,
-      1401,
-      2413,
-      1409,
-      1907,
-      1204,
-      1231,
-      1500,
-      1234,
-      1210,
-      1281,
-      2855
+      1717,
+      1343,
+      1428,
+      1283,
+      1130,
+      1196,
+      1288,
+      1389,
+      1356,
+      1485,
+      3615,
+      1316,
+      1287,
+      1037,
+      1211,
+      1213,
+      1151,
+      1143,
+      1255,
+      1181
     ],
     "per_round": [
       {
         "round": 1,
         "processed": 10,
-        "wake_us": 12,
-        "checkpoint_us": 1519
+        "wake_us": 10,
+        "checkpoint_us": 1717
       },
       {
         "round": 2,
         "processed": 10,
-        "wake_us": 11,
-        "checkpoint_us": 1183
+        "wake_us": 10,
+        "checkpoint_us": 1343
       },
       {
         "round": 3,
         "processed": 10,
         "wake_us": 11,
-        "checkpoint_us": 1508
+        "checkpoint_us": 1428
       },
       {
         "round": 4,
         "processed": 10,
-        "wake_us": 11,
-        "checkpoint_us": 1349
+        "wake_us": 10,
+        "checkpoint_us": 1283
       },
       {
         "round": 5,
         "processed": 10,
         "wake_us": 11,
-        "checkpoint_us": 1384
+        "checkpoint_us": 1130
       },
       {
         "round": 6,
         "processed": 10,
         "wake_us": 11,
-        "checkpoint_us": 1240
+        "checkpoint_us": 1196
       },
       {
         "round": 7,
         "processed": 10,
-        "wake_us": 12,
-        "checkpoint_us": 1456
+        "wake_us": 11,
+        "checkpoint_us": 1288
       },
       {
         "round": 8,
         "processed": 10,
         "wake_us": 12,
-        "checkpoint_us": 1712
+        "checkpoint_us": 1389
       },
       {
         "round": 9,
         "processed": 10,
-        "wake_us": 12,
-        "checkpoint_us": 1409
+        "wake_us": 15,
+        "checkpoint_us": 1356
       },
       {
         "round": 10,
         "processed": 10,
-        "wake_us": 12,
-        "checkpoint_us": 1401
+        "wake_us": 13,
+        "checkpoint_us": 1485
       },
       {
         "round": 11,
         "processed": 10,
-        "wake_us": 14,
-        "checkpoint_us": 2413
+        "wake_us": 13,
+        "checkpoint_us": 3615
       },
       {
         "round": 12,
         "processed": 10,
         "wake_us": 13,
-        "checkpoint_us": 1409
+        "checkpoint_us": 1316
       },
       {
         "round": 13,
         "processed": 10,
-        "wake_us": 14,
-        "checkpoint_us": 1907
+        "wake_us": 12,
+        "checkpoint_us": 1287
       },
       {
         "round": 14,
         "processed": 10,
         "wake_us": 13,
-        "checkpoint_us": 1204
+        "checkpoint_us": 1037
       },
       {
         "round": 15,
         "processed": 10,
-        "wake_us": 14,
-        "checkpoint_us": 1231
+        "wake_us": 13,
+        "checkpoint_us": 1211
       },
       {
         "round": 16,
         "processed": 10,
-        "wake_us": 15,
-        "checkpoint_us": 1500
+        "wake_us": 13,
+        "checkpoint_us": 1213
       },
       {
         "round": 17,
         "processed": 10,
-        "wake_us": 14,
-        "checkpoint_us": 1234
+        "wake_us": 13,
+        "checkpoint_us": 1151
       },
       {
         "round": 18,
         "processed": 10,
-        "wake_us": 15,
-        "checkpoint_us": 1210
+        "wake_us": 16,
+        "checkpoint_us": 1143
       },
       {
         "round": 19,
         "processed": 10,
-        "wake_us": 14,
-        "checkpoint_us": 1281
+        "wake_us": 19,
+        "checkpoint_us": 1255
       },
       {
         "round": 20,
         "processed": 10,
-        "wake_us": 17,
-        "checkpoint_us": 2855
+        "wake_us": 14,
+        "checkpoint_us": 1181
       }
     ]
   },
@@ -228,195 +228,195 @@
     "fidelity": "logical",
     "warmup_event": "get {\"key\":\"warmup\"}",
     "warmup_processed": 1,
-    "warmup_wake_us": 94127,
-    "warmup_checkpoint_us": 15915,
+    "warmup_wake_us": 57570,
+    "warmup_checkpoint_us": 13300,
     "percentile_method": "linear interpolation on sorted sample: index=(n-1)*p (NumPy/R type 7)",
     "wake_us": {
-      "min": 1523,
-      "median": 1748.0,
-      "p50": 1748.0,
-      "p95": 2585.05,
-      "max": 3536
+      "min": 1336,
+      "median": 1529.5,
+      "p50": 1529.5,
+      "p95": 1747.05,
+      "max": 2432
     },
     "checkpoint_us": {
-      "min": 1294,
-      "median": 1567.5,
-      "p50": 1567.5,
-      "p95": 1857.9,
-      "max": 1970
+      "min": 1156,
+      "median": 1392.5,
+      "p50": 1392.5,
+      "p95": 1783.1,
+      "max": 2336
     },
     "wake_us_values": [
-      2106,
-      1738,
-      1775,
-      1665,
+      1473,
+      1686,
+      1522,
+      1336,
+      2432,
       1711,
-      3536,
-      1720,
-      1985,
-      1861,
-      1613,
-      2535,
-      1758,
-      1590,
-      1658,
-      1523,
-      1580,
-      2154,
-      1782,
-      1618,
-      1795
+      1382,
+      1385,
+      1514,
+      1441,
+      1393,
+      1542,
+      1569,
+      1573,
+      1563,
+      1657,
+      1495,
+      1537,
+      1473,
+      1707
     ],
     "checkpoint_us_values": [
-      1494,
-      1553,
-      1700,
-      1422,
-      1703,
-      1970,
-      1415,
-      1852,
-      1822,
-      1365,
-      1582,
-      1549,
-      1456,
-      1652,
-      1679,
-      1387,
-      1652,
-      1416,
-      1294,
-      1816
+      1240,
+      1419,
+      1249,
+      1275,
+      1448,
+      1463,
+      1241,
+      2336,
+      1403,
+      1754,
+      1289,
+      1406,
+      1359,
+      1314,
+      1457,
+      1156,
+      1379,
+      1443,
+      1382,
+      1718
     ],
     "per_invocation": [
       {
         "invocation": 1,
         "processed": 1,
-        "wake_us": 2106,
-        "checkpoint_us": 1494
+        "wake_us": 1473,
+        "checkpoint_us": 1240
       },
       {
         "invocation": 2,
         "processed": 1,
-        "wake_us": 1738,
-        "checkpoint_us": 1553
+        "wake_us": 1686,
+        "checkpoint_us": 1419
       },
       {
         "invocation": 3,
         "processed": 1,
-        "wake_us": 1775,
-        "checkpoint_us": 1700
+        "wake_us": 1522,
+        "checkpoint_us": 1249
       },
       {
         "invocation": 4,
         "processed": 1,
-        "wake_us": 1665,
-        "checkpoint_us": 1422
+        "wake_us": 1336,
+        "checkpoint_us": 1275
       },
       {
         "invocation": 5,
         "processed": 1,
-        "wake_us": 1711,
-        "checkpoint_us": 1703
+        "wake_us": 2432,
+        "checkpoint_us": 1448
       },
       {
         "invocation": 6,
         "processed": 1,
-        "wake_us": 3536,
-        "checkpoint_us": 1970
+        "wake_us": 1711,
+        "checkpoint_us": 1463
       },
       {
         "invocation": 7,
         "processed": 1,
-        "wake_us": 1720,
-        "checkpoint_us": 1415
+        "wake_us": 1382,
+        "checkpoint_us": 1241
       },
       {
         "invocation": 8,
         "processed": 1,
-        "wake_us": 1985,
-        "checkpoint_us": 1852
+        "wake_us": 1385,
+        "checkpoint_us": 2336
       },
       {
         "invocation": 9,
         "processed": 1,
-        "wake_us": 1861,
-        "checkpoint_us": 1822
+        "wake_us": 1514,
+        "checkpoint_us": 1403
       },
       {
         "invocation": 10,
         "processed": 1,
-        "wake_us": 1613,
-        "checkpoint_us": 1365
+        "wake_us": 1441,
+        "checkpoint_us": 1754
       },
       {
         "invocation": 11,
         "processed": 1,
-        "wake_us": 2535,
-        "checkpoint_us": 1582
+        "wake_us": 1393,
+        "checkpoint_us": 1289
       },
       {
         "invocation": 12,
         "processed": 1,
-        "wake_us": 1758,
-        "checkpoint_us": 1549
+        "wake_us": 1542,
+        "checkpoint_us": 1406
       },
       {
         "invocation": 13,
         "processed": 1,
-        "wake_us": 1590,
-        "checkpoint_us": 1456
+        "wake_us": 1569,
+        "checkpoint_us": 1359
       },
       {
         "invocation": 14,
         "processed": 1,
-        "wake_us": 1658,
-        "checkpoint_us": 1652
+        "wake_us": 1573,
+        "checkpoint_us": 1314
       },
       {
         "invocation": 15,
         "processed": 1,
-        "wake_us": 1523,
-        "checkpoint_us": 1679
+        "wake_us": 1563,
+        "checkpoint_us": 1457
       },
       {
         "invocation": 16,
         "processed": 1,
-        "wake_us": 1580,
-        "checkpoint_us": 1387
+        "wake_us": 1657,
+        "checkpoint_us": 1156
       },
       {
         "invocation": 17,
         "processed": 1,
-        "wake_us": 2154,
-        "checkpoint_us": 1652
+        "wake_us": 1495,
+        "checkpoint_us": 1379
       },
       {
         "invocation": 18,
         "processed": 1,
-        "wake_us": 1782,
-        "checkpoint_us": 1416
+        "wake_us": 1537,
+        "checkpoint_us": 1443
       },
       {
         "invocation": 19,
         "processed": 1,
-        "wake_us": 1618,
-        "checkpoint_us": 1294
+        "wake_us": 1473,
+        "checkpoint_us": 1382
       },
       {
         "invocation": 20,
         "processed": 1,
-        "wake_us": 1795,
-        "checkpoint_us": 1816
+        "wake_us": 1707,
+        "checkpoint_us": 1718
       }
     ],
     "final_count": 20,
     "final_count_method": "get event reply.count (read-only warmup get + 20 inc)"
   },
-  "daemon_rss_kb": 3968,
-  "daemon_vmrss_kb": 3968,
-  "binary_size_bytes": 1489312,
+  "daemon_rss_kb": 4096,
+  "daemon_vmrss_kb": 4096,
+  "binary_size_bytes": 1497504,
   "sandbox_binary_size_bytes": 40544,
-  "total_wall_ms": 11640.215
+  "total_wall_ms": 14048.529
 }
