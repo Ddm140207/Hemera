@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="370" viewBox="0 0 1200 370" role="img">
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#0B1020"/><stop offset="1" stop-color="#111827"/>
+  </linearGradient>
+  <linearGradient id="hero" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#8B5CF6"/><stop offset="0.55" stop-color="#22D3EE"/><stop offset="1" stop-color="#34D399"/>
+  </linearGradient>
+  <linearGradient id="barHemera" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#8B5CF6"/><stop offset="1" stop-color="#22D3EE"/>
+  </linearGradient>
+  <linearGradient id="barWin" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#60A5FA"/><stop offset="1" stop-color="#22D3EE"/>
+  </linearGradient>
+  <linearGradient id="barNode" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#34D399"/><stop offset="1" stop-color="#A3E635"/>
+  </linearGradient>
+  <linearGradient id="barBad" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#FBBF24"/><stop offset="1" stop-color="#F472B6"/>
+  </linearGradient>
+  <linearGradient id="barWorse" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#F472B6"/><stop offset="1" stop-color="#FB7185"/>
+  </linearGradient>
+  <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+    <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#000000" flood-opacity="0.35"/>
+  </filter>
+  <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+    <circle cx="2" cy="2" r="1" fill="#1E293B"/>
+  </pattern>
+  
+</defs>
+<rect width="1200" height="370" fill="url(#bg)"/>
+<rect width="1200" height="370" fill="url(#dots)" opacity="0.55"/>
+<text x="56" y="52" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="30" font-weight="800" fill="#E6EDF7">HOW HEMERA WORKS — IN ONE PICTURE</text>
+<rect x="56" y="110" width="250" height="120" rx="16" fill="#121A2E" stroke="#8B5CF6" stroke-opacity="0.6" filter="url(#shadow)"/>
+<text x="181.0" y="150" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="800" fill="#8B5CF6">YOUR AGENTS &amp; APPS</text>
+<text x="181.0" y="178" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3BF">CLI · JSON-RPC · TLS</text>
+<text x="181.0" y="198" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3BF">Docker-style API simplicity</text>
+<rect x="370" y="110" width="280" height="120" rx="16" fill="#121A2E" stroke="#22D3EE" stroke-opacity="0.6" filter="url(#shadow)"/>
+<text x="510.0" y="150" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="800" fill="#22D3EE">HEMERA RUNTIME</text>
+<text x="510.0" y="178" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3BF">Actors · timers · batches</text>
+<text x="510.0" y="198" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3BF">auth · streaming · HA</text>
+<rect x="720" y="110" width="240" height="120" rx="16" fill="#121A2E" stroke="#34D399" stroke-opacity="0.6" filter="url(#shadow)"/>
+<text x="840.0" y="150" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="800" fill="#34D399">ISOLATED WORKERS</text>
+<text x="840.0" y="178" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3BF">Builtins or any language</text>
+<text x="840.0" y="198" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3BF">sandboxed &amp; pooled</text>
+<rect x="1024" y="110" width="120" height="120" rx="16" fill="#121A2E" stroke="#FBBF24" stroke-opacity="0.6" filter="url(#shadow)"/>
+<text x="1084.0" y="150" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="800" fill="#FBBF24">STATE</text>
+<text x="1084.0" y="178" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3BF">Durable</text>
+<text x="1084.0" y="198" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3BF">+ dedupe</text>
+<path d="M306 170 H362" stroke="#22D3EE" stroke-width="2.5"/><path d="M358 163 L368 170 L358 177" fill="#22D3EE"/>
+<path d="M650 170 H712" stroke="#22D3EE" stroke-width="2.5"/><path d="M708 163 L718 170 L708 177" fill="#22D3EE"/>
+<path d="M960 170 H1016" stroke="#22D3EE" stroke-width="2.5"/><path d="M1012 163 L1022 170 L1012 177" fill="#22D3EE"/>
+<rect x="56" y="270" width="1088" height="68" rx="14" fill="#121A2E" stroke="#1F2A44"/>
+<text x="80" y="300" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="700" fill="#E6EDF7">One run = one fsync + one atomic snapshot.</text>
+<text x="80" y="322" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#8FA3BF">Crash mid-run? On restart, events with seq &gt; last_processed_seq replay automatically. No lost work, no duplicates.</text>
+</svg>
