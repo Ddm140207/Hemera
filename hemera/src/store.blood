@@ -270,6 +270,7 @@ pub fn store_create_actor(root: str, m: Manifest) -> ActorMeta needs { std.sys.F
         suspended_count: 1u64,
         state_bytes: 0u64,
         workspace_bytes: 0u64,
+        max_pending: m.max_pending,
     }
     // Materialise the actor directory and workspace first, then commit meta.json.
     // A crash before meta.json exists leaves no visible actor.
@@ -425,6 +426,49 @@ fn blob_hash_file(path: str) -> str needs { std.sys.Fs } {
     let h = std.crypto.Sha256.new()
     h.update(data.view_of())
     std.enc.hex_32(h.finish())
+}
+
+/// Safely truncate journal.log files whose lines are all covered by the
+/// on-disk meta.json snapshot (meta.commit_seq >= max journal commit_seq).
+pub fn store_compact_journals(root: str) -> (u64, u64, u64) needs { std.sys.Fs } {
+    let names = store_list_actor_names(root) catch { _ => Vec.new<str>() }
+    let checked: u64 = names.len()
+    let truncated: u64 = 0u64
+    let freed: u64 = 0u64
+    for i in 0..names.len() {
+        let name = names[i]
+        let mpath = actor_meta_path(root, name)
+        let has_m = std.sys.Fs.exists(mpath) catch { _ => false }
+        if !has_m { continue }
+        let mt = std.sys.Fs.read_text(mpath) catch { _ => "" }
+        let raw_meta = try { std.json.decode<ActorMeta>(mt)? } catch { _ => ActorMeta {} }
+        let jpath = actor_journal_path(root, name)
+        let has_j = std.sys.Fs.exists(jpath) catch { _ => false }
+        if !has_j { continue }
+        let jsize = try { std.sys.Fs.stat(jpath)?.len } catch { _ => 0u64 }
+        if jsize == 0u64 { continue }
+        let jt = std.sys.Fs.read_text(jpath) catch { _ => "" }
+        let max_seq: u64 = 0u64
+        let bad = false
+        for line in jt.lines() {
+            if line.trim().len() == 0u64 { continue }
+            let ok = try {
+                let jm = std.json.decode<ActorMeta>(line)?
+                if jm.commit_seq > max_seq { max_seq = jm.commit_seq }
+                true
+            } catch { _ => false }
+            if !ok { bad = true; break }
+        }
+        if bad { continue }
+        if max_seq <= raw_meta.commit_seq {
+            let okw = try { std.sys.Fs.write(jpath, std.bytes.of_str(""))?; true } catch { _ => false }
+            if okw {
+                truncated += 1u64
+                freed += jsize
+            }
+        }
+    }
+    (checked, truncated, freed)
 }
 
 /// Audit all durable actor data: metadata/journal/mailbox/timers/outbox/dlq JSON

@@ -105,3 +105,12 @@ gc and error mapping.
   journal record and an atomic snapshot.
 - Hemera does not depend on any model provider and keeps agent business logic
   outside the runtime core.
+
+## Additional items completed after the first audit response
+
+- **Backpressure (#8)**: Manifest.max_pending / ActorMeta.max_pending and CLI --max-pending N. ctor.send and ctor.send_batch reject overflow with E_BACKPRESSURE before persisting anything; running the actor clears the pressure. Verified in scripts/test_advanced.sh (39/39).
+- **Storage maintenance (#7 partial)**: hemesa journal compaction via dmin.compact / hemera compact. Truncates journal.log only when the on disk meta.json commit sequence covers every parsed journal line (safe against crash windows); returns {checked, truncated, freed_bytes}. Verified: journal shrinks after snapshot, actor state and reply stay intact.
+- **JavaScript / TypeScript compatible SDK (#11)**: sdk/js/hemera_sdk.js (Node stdlib, UDS / Windows TCP, auth token, chunked requests and replies, full actor/batch/timer/outbox/DLQ/verify/compact/gc/metrics API). Test sdk/js/test_sdk.js: **15/15** including 300 KB chunked round trip.
+- **Backup and restore operations (#15 partial)**: scripts/hemera_backup.py backup <root> <out.tar.gz> and 
+estore <in.tar.gz> <root> (safe path check, skips live sockets, gzip tar). Verified: backup -> restore into a fresh root -> daemon starts -> actor state and reply identical -> erify ok.
+- **Audit status update**: #1 Raft blocked by multi host scope, #3 microVM blocked by no root/runtime, #4 F3 blocked by CRIU/root, #5 tenants and #6 concurrent scheduler and #12 secrets and #13 macOS sandbox remain open as documented in the roadmap above.

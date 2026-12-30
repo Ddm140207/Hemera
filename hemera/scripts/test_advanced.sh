@@ -251,6 +251,22 @@ ST=$("$EXE" --root "$R" actor outbox ob1 --json | python3 -c "import json,sys; p
 check "outbox ack marks effect done" "$ST" "done"
 V=$("$EXE" --root "$R" verify --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['ok'], d['errors'])")
 check "verify clean root passes" "$V" "True 0"
+# backpressure: max_pending=2 rejects overflow until the actor runs
+"$EXE" --root "$R" actor create bp1 --adapter builtin:counter --max-pending 2 >/dev/null
+printf 'inc\t{"by":1}\ninc\t{"by":1}\n' > "$TMP/bp.tsv"
+"$EXE" --root "$R" actor send-batch bp1 --file "$TMP/bp.tsv" >/dev/null
+if "$EXE" --root "$R" actor send bp1 --kind inc --payload '{}' 2>&1 | grep -q E_BACKPRESSURE; then ok "backpressure rejects mailbox overflow"; else bad "backpressure did not reject overflow"; fi
+"$EXE" --root "$R" actor run bp1 >/dev/null
+if "$EXE" --root "$R" actor send bp1 --kind inc --payload '{}' >/dev/null 2>&1; then ok "backpressure clears after run"; else bad "backpressure did not clear after run"; fi
+# safe journal compaction after snapshot
+"$EXE" --root "$R" actor run bp1 >/dev/null
+BEFORE_J=$(stat -c %s "$R/actors/bp1/journal.log" 2>/dev/null || echo 0)
+C=$("$EXE" --root "$R" compact --json)
+AFTER_J=$(stat -c %s "$R/actors/bp1/journal.log" 2>/dev/null || echo 0)
+TR=$(echo "$C" | python3 -c "import json,sys; print(json.load(sys.stdin)['truncated'])")
+if [ "$TR" -ge 1 ] && [ "$AFTER_J" -lt "$BEFORE_J" ]; then ok "compact truncates snapshot-covered journals ($BEFORE_J -> $AFTER_J)"; else bad "compact failed ($C before=$BEFORE_J after=$AFTER_J)"; fi
+V3=$("$EXE" --root "$R" actor inspect bp1 --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.loads(d['last_reply'])['count'])")
+check "actor state intact after compact" "$V3" "3"
 python3 - "$R" <<'PY'
 import sys
 open(sys.argv[1] + "/big.tsv", "w").write('add\t{"text":"' + "Z" * 10000 + '"}\n')

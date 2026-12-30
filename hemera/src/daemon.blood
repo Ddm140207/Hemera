@@ -457,6 +457,13 @@ fn dispatch(root: str, req: RpcRequest, allow_trusted: bool) -> RpcResponse need
     }
     if req.method == "actor.send" {
         let m = try { store_load_meta(root, req.name)? } catch { _ => { return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}") } }
+        if m.max_pending > 0u64 {
+            let pending = if m.next_seq > m.last_processed_seq { m.next_seq - m.last_processed_seq } else { 0u64 }
+            let pend_events = if pending > 0u64 { pending - 1u64 } else { 0u64 }
+            if pend_events >= m.max_pending {
+                return err_resp(id, "E_BACKPRESSURE", "actor ${req.name} mailbox is full (${pend_events}/${m.max_pending}); run the actor first")
+            }
+        }
         // Sequence allocation: persist next_seq in the meta snapshot BEFORE
         // appending the event (crash before append leaves a harmless gap, never
         // a reused sequence). No mailbox scan is needed on the send path.
@@ -471,6 +478,15 @@ fn dispatch(root: str, req: RpcRequest, allow_trusted: bool) -> RpcResponse need
     }
     if req.method == "actor.send_batch" {
         let m = try { store_load_meta(root, req.name)? } catch { _ => { return err_resp(id, "E_NOT_FOUND", "actor not found: ${req.name}") } }
+        let room = std.u64.MAX
+        if m.max_pending > 0u64 {
+            let pending = if m.next_seq > m.last_processed_seq { m.next_seq - m.last_processed_seq } else { 0u64 }
+            let pend_events = if pending > 0u64 { pending - 1u64 } else { 0u64 }
+            if pend_events >= m.max_pending {
+                return err_resp(id, "E_BACKPRESSURE", "actor ${req.name} mailbox is full (${pend_events}/${m.max_pending}); run the actor first")
+            }
+            room = m.max_pending - pend_events
+        }
         let seq = if m.next_seq > m.last_processed_seq { m.next_seq } else { m.last_processed_seq + 1u64 }
         let now0 = now_ns()
         let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.payload.len() * 2u64 + 1024u64)
@@ -479,6 +495,9 @@ fn dispatch(root: str, req: RpcRequest, allow_trusted: bool) -> RpcResponse need
         for raw in req.payload.split("\n") {
             let line = raw.trim()
             if line.len() == 0u64 { continue }
+            if count >= room {
+                return err_resp(id, "E_BACKPRESSURE", "actor ${req.name} mailbox limit ${m.max_pending} would be exceeded by this batch")
+            }
             let tab = line.find("\t") ?? std.u64.MAX
             let kind = if tab < line.len() { line[0u64..tab].clone() } else { line.clone() }
             let payload = if tab < line.len() { line[tab + 1u64..line.len()].clone() } else { "".clone() }
@@ -613,6 +632,13 @@ fn dispatch(root: str, req: RpcRequest, allow_trusted: bool) -> RpcResponse need
             }
         }
         return ok_resp(id, "checked ${names.len()} actors: ${ran} had work, $total_processed events processed, $errored failed")
+    }
+    if req.method == "admin.compact" {
+        let (checked, truncated, freed) = store_compact_journals(root)
+        if want_json {
+            return ok_resp(id, "{\"checked\":${checked},\"truncated\":${truncated},\"freed_bytes\":${freed}}")
+        }
+        return ok_resp(id, "compacted ${truncated} of ${checked} journals (${freed} bytes freed)")
     }
     if req.method == "admin.verify" {
         let (actors, errs, messages) = store_verify(root)

@@ -159,10 +159,12 @@ fn build_manifest_text(rest: Vec<str>, name: str) -> str needs { std.sys.Fs } fa
     let idle = parse_u64_arg(rest, "--idle-timeout-secs", 0u64)
     let mem = parse_u64_arg(rest, "--memory-mb", 256u64)
     let pids = parse_u64_arg(rest, "--pids-max", 64u64)
+    let max_pending = parse_u64_arg(rest, "--max-pending", 0u64)
     let m = Manifest {
         schema: 1u64, name: name.clone(), adapter: adapter, command: command,
         fidelity_require: req_f.clone(), fidelity_prefer: prefer, fallback: fallback,
         on_degrade: on_degrade, idle_timeout_s: idle, memory_mb: mem, pids_max: pids, workspace: true,
+        max_pending: max_pending,
     }
     std.json.encode(m)
 }
@@ -356,6 +358,9 @@ pub fn cli_main(root_explicit: str, want_json: bool, rest: Vec<str>) -> u8 needs
         }
         std.sys.Stdio.eprintln("error: unknown actors subcommand: $sub")
         return 2u8
+    }
+    if cmd == "compact" {
+        return call_and_print(root, rpc_request(1u64, "admin.compact", "", "", "", "", jf))
     }
     if cmd == "verify" {
         return call_and_print(root, rpc_request(1u64, "admin.verify", "", "", "", "", jf))
