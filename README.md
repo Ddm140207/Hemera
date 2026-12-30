@@ -1,289 +1,300 @@
-# Hemera — Runtime de actores persistentes para agentes
+# Hemera
 
-> **Actores que sobreviven al tiempo, a los reinicios y a `kill -9`.**
-> Un solo binario nativo · estado durable · recuperación crash-safe · adaptadores políglotas · aislamiento de procesos · ejecuciones de 10k eventos en **8,4 ms**.
+### El runtime donde tus agentes nunca pierden el hilo.
 
-![Runtime](https://img.shields.io/badge/runtime-actores%20persistentes-blueviolet)
-![Binary](https://img.shields.io/badge/binario-~1.5%20MB%20single--binary-blue)
-![Platforms](https://img.shields.io/badge/plataformas-Linux%20%7C%20Windows%20%7C%20macOS%20(compat)-lightgrey)
-![Throughput](https://img.shields.io/badge/10k%20eventos-8.4%20ms%20(1.19M%20ev%2Fs)-brightgreen)
-![Tests](https://img.shields.io/badge/tests-602%20checks%20verdes-success)
-![OIDC](https://img.shields.io/badge/auth-token%20%7C%20JWT%20EdDSA%20%7C%20RS256%20JWKS-informational)
-![Status](https://img.shields.io/badge/estado-prototipo%200.1-orange)
+**10.000 eventos durables en 8,4 ms. Un actor despierta en 0,27 ms. Y si el daemon muere con `kill -9`, el estado sobrevive.**
+
+Un solo binario · estado durable · recuperación crash-safe · adaptadores políglotas aislados · open source.
+
+![Runtime](https://img.shields.io/badge/runtime-actores%20persistentes-blueviolet?style=for-the-badge)
+![Speed](https://img.shields.io/badge/10k%20eventos-8.4%20ms-00c853?style=for-the-badge)
+![Tests](https://img.shields.io/badge/checks-602%20verdes-success?style=for-the-badge)
+![Binary](https://img.shields.io/badge/binario-~1.5%20MB-blue?style=for-the-badge)
+![Platforms](https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20macOS-lightgrey?style=for-the-badge)
+![Status](https://img.shields.io/badge/0.1-prototipo%20open%20source-orange?style=for-the-badge)
 
 ---
 
-## ¿Qué es Hemera?
+## 01 · Benchmark primero. Los números hablan.
 
-**Hemera es un runtime de actores persistentes** para agentes de IA, servidores MCP, herramientas y workflows de larga duración. Cada actor tiene su propio estado durable, workspace, mailbox de eventos, timers, outbox y ciclo de vida; el runtime garantiza que el progreso sobreviva a suspensión, caídas del daemon y reinicios del host.
+> **La tesis de Hemera en una línea:** los agentes no necesitan un contenedor de 400 ms ni un clúster para recordar lo que estaban haciendo. Necesitan un runtime que haga del estado durable algo casi gratis.
 
-No es un lenguaje ni un framework de orquestación en la nube: es un **kernel de ejecución local-first**, un único binario que corre en tu máquina o servidor y expone CLI + JSON-RPC (UDS/TCP/TLS), con adaptadores para procesos escritos en cualquier lenguaje.
+### El gráfico que lo resume todo
+
+Tiempo de pared para **10.000 eventos durables** (incluye commit a disco, snapshot atómico y recuperación preparada). Menor es mejor.
 
 ```mermaid
-flowchart LR
-    subgraph Uso["Lo que construyes"]
-        AG["Agentes de código\ny asistentes largos"]
-        MCP["Servidores MCP\ny tool agents"]
-        WF["Workflows locales\ncon estado"]
-        PY["Workers Python /\nprocesos externos"]
-    end
-
-    subgraph Hemera["Hemera Runtime (single binary)"]
-        API["CLI + JSON-RPC\nUDS | TCP+TLS\nstreaming chunked"]
-        KERNEL["Kernel de actores\nrun · run-all · batch\nscheduler de timers"]
-        STATE["Durabilidad\njournal + fsync\nsnapshot atómico\nmailbox por seq\nblobs SHA-256"]
-        ISO["Aislamiento\nnamespaces + seccomp\nLandlock + cgroup\nJob Object / AppContainer"]
-        EXTRA["Auth/OIDC · HA lease\nreplicación · outbox\nDLQ · warm pool"]
-    end
-
-    AG --> API
-    MCP --> API
-    WF --> API
-    PY --> API
-    API --> KERNEL --> STATE
-    KERNEL --> ISO
-    API --> EXTRA
+xychart-beta
+    title "10.000 eventos durables — tiempo de pared p50 (ms)"
+    x-axis ["Hemera Linux", "Hemera Windows", "Node.js (outer)", "Docker (run durable)"]
+    y-axis "milisegundos" 0 --> 400
+    bar [8.4, 20.2, 35.75, 373.8]
 ```
 
-### Por qué importa
+```text
+10.000 eventos durables · tiempo de pared p50
+────────────────────────────────────────────────────────────────────
+Hemera Linux     ▌ 8,4 ms        ████████████████████████████████ 1,19M ev/s
+Hemera Windows   █ 20,2 ms       ████████████████████████████████ 496k ev/s
+Node.js (outer)  ██ 35,8 ms      ████████████████████████████████ 280k ev/s efectivo
+Docker durable   ██████████████████████████████████████████████ 373,8 ms (~45× más lento)
+────────────────────────────────────────────────────────────────────
+```
 
-| Sin Hemera | Con Hemera |
-|---|---|
-| Estado del agente en RAM o en scripts frágiles | Estado durable por actor con commit crash-safe |
-| Un contenedor/VM por tarea (~370 ms de arranque) | **8,4 ms** para 10.000 eventos durables en un actor |
-| Reintentos manuales tras fallo | Recuperación tras `kill -9` con dedupe por secuencia |
-| Servicios dispersos (DB + cola + scheduler) | Un binario: actores, timers, outbox, DLQ, métricas |
-| Un proceso Python/Node caro por cada tarea | Pool caliente de workers sandboxeados (wake ~1,5 ms Linux) |
+**Lo que significa:** un contenedor tarda más en *arrancar* (362 ms incluso con imagen caliente) que Hemera en procesar **45 veces** un lote completo de 10.000 eventos.
+
+### Hemera por dentro: ¿de dónde salen esos 8,4 ms?
+
+| Fase de un run de 10k eventos (Linux) | Tiempo | Qué ocurre |
+|---|---:|---|
+| Encolar 10.000 eventos (`send-batch`) | 16,9 ms | mailbox durable + `fsync` + secuencias |
+| **Ejecutar el actor** (`run`) | **8,4 ms** | restore + batch + journal `fsync` + snapshot atómico |
+| ├─ despertar del actor | **0,267 ms** | sin arranque de proceso ni container |
+| ├─ procesar 10.000 eventos | ~5 ms | builtin en un pase, `apply_batch` O(N) |
+| └─ checkpoint durable | ~3,0 ms | 1 `fsync` de journal + snapshot atómico |
+| Throughput efectivo | **1.194.675 ev/s** | y estado de 140 KB para `notes` |
+| Estado en disco (`notes` 10k) | **281 KB** | 140 KB blob deduplicado + 140 KB workspace |
+
+Sin trucos: el commit es real (`journal.log` + `fsync` + `meta.json` atómico). Lo que desaparece es el costo de **un commit por evento** y de **un proceso por tarea**.
+
+### La segunda curva: adaptadores políglotas despiertan en caliente
+
+```mermaid
+xychart-beta
+    title "Adaptador Python real — 10k eventos mixtos (ms, menor = mejor)"
+    x-axis ["Linux cold", "Linux warm", "Windows cold", "Windows warm"]
+    y-axis "ms" 0 --> 230
+    bar [126.1, 57.4, 211.5, 93.1]
+```
+
+| Worker Python sandboxeado | Frío | **Caliente (pool)** | Throughput warm |
+|---|---:|---:|---:|
+| Linux | 126,1 ms | **57,4 ms** | **174.218 ev/s** |
+| Windows | 211,5 ms | **93,1 ms** | **107.463 ev/s** |
+| vs Python en Docker (frío) | 416,7 ms | — | ~3,3× más lento que Hemera Linux, ~2,0× que Windows |
+
+El pool mantiene workers sandboxeados vivos entre runs. El primer evento paga el arranque; los siguientes despiertan en **~1,5 ms (Linux) / ~15–18 ms (Windows)**.
+
+### Tercera curva: escala multi-actor sin multiplicar procesos
+
+```mermaid
+xychart-beta
+    title "100 actores × 100 eventos = 10.000 eventos durables (ms)"
+    x-axis ["Crear 100", "Enviar 10k", "Run-all 100"]
+    y-axis "ms" 0 --> 300
+    bar [21.7, 270.8, 102.0]
+```
+
+| Operación | Linux | Windows |
+|---|---:|---:|
+| Crear 100 actores | **21,7 ms** | 170,6 ms |
+| Encolar 10.000 eventos entre 100 actores | **270,8 ms** | 387,1 ms |
+| Ejecutar los 100 actores (`run-all`) | **102,0 ms** (98k ev/s) | 338,3 ms (30k ev/s) |
+
+**Una sola llamada RPC para cada fase.** Cero scripts orquestando 100 CLIs.
+
+### Tabla completa del benchmark 10k
+
+| Escenario | Linux | Windows |
+|---|---:|---:|
+| counter run / send | **8,4 ms** / 16,9 ms | 20,2 ms / 37,9 ms |
+| notes 140 KB run / send | **11,7 ms** / 19,2 ms | 24,0 ms / 42,4 ms |
+| crash restart (`kill -9` + recuperación) | **10,5 ms** | 22,4 ms |
+| adapter Python cold / warm | **126,1 / 57,4 ms** | 211,5 / 93,1 ms |
+| multi 100 actores create / send / run | **21,7 / 270,8 / 102,0 ms** | 170,6 / 387,1 / 338,3 ms |
+| directorio de datos `notes` 10k | **281 KB** | ~282 KB |
+
+**Hemera vs Node.js:** Hemera completa el run durable + RPC + recuperación en **8,4 ms**; lanzar un proceso Node para el mismo kernel cuesta **35,8 ms** de pared (aunque su cómputo puro sea 3,7 ms). Hemera es **~4,3× más rápido end-to-end**.
+**Hemera vs Docker:** **8,4 ms vs 373,8 ms** por run durable → **~45×**. Un contenedor por evento haría 10.000 eventos en ~**3.738 s**; Hemera los hace en **8,4 ms**.
+
+> **Cómo reproducir:** `hemera/scripts/bench_10k.py`, `bench_node_runtimes.py`, `bench_docker_windows.py`; informes completos en [`hemera/tests/HEMERA_VS_NODE_DOCKER.md`](hemera/tests/HEMERA_VS_NODE_DOCKER.md) y [`hemera/tests/BENCHMARK_10K.md`](hemera/tests/BENCHMARK_10K.md).
+> **Caveats:** host compartido (Intel Core Ultra 7 155U, WSL2 Ubuntu 24.04 / Windows 11); Docker medido en Windows host con Docker Desktop (backend WSL2) y estado efímero sin volumen host — comparación direccional que además favorece a Docker.
 
 ---
 
-## ¿Para qué usar Hemera? — intenciones de uso
+## 02 · Casos de uso: dónde Hemera cambia las reglas
 
-### Casos ideales
+### El problema que resuelve
 
-| Intención | Qué te da Hemera | Ejemplo |
+Los agentes de IA son cada vez más capaces… y más frágiles. Viven en memoria, en scripts, en contenedores efímeros. Cuando el proceso muere, cuando el turno se corta o cuando hay que esperar horas por una aprobación humana, **el agente olvida**. La solución habitual es montar media infraestructura (DB + cola + scheduler + contenedores) para algo que debería ser un primitivo.
+
+**Hemera convierte “estado persistente de agente” en un primitivo del sistema operativo.**
+
+| Antes (sin Hemera) | Después (con Hemera) |
+|---|---|
+| Estado en RAM o archivos sueltos | `meta.json` + `journal` + `mailbox` por actor, atómicos y recuperables |
+| Un contenedor/VM por tarea (~370 ms) | **8,4 ms** para 10.000 eventos durables |
+| Reintentos manuales, duplicados | `seq` durable + replay sin pérdida ni duplicados |
+| Cron + cola + DB + orquestador | Timers, outbox, DLQ y métricas dentro del mismo binario |
+| Un intérprete caro por cada ejecución | Pool caliente de adaptadores sandboxeados (57 ms / 10k warm) |
+
+### Trabajos donde Hemera brilla
+
+| Intención | Por qué encaja | Escenario real |
 |---|---|---|
-| **Agentes de código de larga vida** | El agente mantiene estado/workspace entre turnos aunque el daemon se reinicie | Planificación de tareas que dura horas o días |
-| **Servidores MCP y tool agents** | Muchas herramientas = muchos actores baratos de crear y dormir | 100 herramientas con contadores/notas/colas propias |
-| **Workflows locales-first / edge** | Cero dependencias de Kubernetes/DB/Redis; un binario y un data root | Pipeline de ingesta y enriquecimiento en un portátil |
-| **Adaptadores políglotas aislados** | Procesos Python/C/Go/Node con AAP v1 y sandbox real | Worker Python de ML con pool caliente (174k ev/s warm) |
-| **Muchos agentes dormidos** | Cientos/miles de actores suspendidos con RSS bajo (~MiB) | 1.000 asistentes esperando un evento |
-| **Automatización con timers y efectos** | Timers durables, outbox at-least-once y dead-letter queue | Recordatorios, webhooks y reintentos sin cron externo |
+| **Agentes de código de larga vida** | Sobreviven a cortes del daemon, revisión humana y cambios de contexto; workspace propio | Agente que edita un repo durante días, mantiene un plan y no pierde progreso |
+| **Servidores MCP y tool agents** | Cada herramienta es un actor barato de crear y dormir; miles caben en MiB | 100 herramientas MCP con estado propio y métricas unificadas |
+| **Workflows locales-first / edge** | Un binario, sin K8s/Redis/Postgres; ideal para portátil, VM pequeña o on-prem air-gapped | Pipeline local de ingesta + enriquecimiento + notificaciones |
+| **Adaptadores políglotas aislados** | Python/C/Go/Node hablan AAP v1 sobre stdio dentro de un sandbox real | Worker Python de ML con pool caliente y límites de memoria/PIDs |
+| **Automatización con timers y efectos** | Timers durables, outbox at-least-once y DLQ sin cron externo | Recordatorios, webhooks con reintentos, tareas diferidas |
+| **Replicación local y continuidad** | Réplica async primario→standby + lease/fencing con failover automático de lease | Box primario + standby que toma el relevo si el primario cae |
 
 ### Cuándo NO usar Hemera (aún)
 
-- **Multi-tenancy hostil con imágenes OCI/rootfs aislado**: para eso usa Docker/Kata/Firecracker/gVisor; Hemera ofrece aislamiento *process-class*.
-- **Snapshots de memoria completa (heap/fds/sockets)**: Hemera cubre F0–F2 cooperativo; F3 requiere CRIU/root o microVM.
-- **Clúster con consenso fuerte**: hay réplica async, lease/fencing POSIX y failover, pero no Raft multi-máquina.
+- **Multi-tenancy hostil con imágenes OCI/rootfs aislado**: para eso siguen siendo mejores Docker/Kata/Firecracker/gVisor; Hemera es aislamiento *process-class*.
+- **Snapshots de memoria completa (heap, fds, sockets)**: Hemera cubre F0–F2 cooperativo; F3 requiere CRIU/root o microVM.
+- **Clúster con consenso fuerte**: hay réplica async, lease POSIX y fencing, pero no Raft multi-máquina.
 - **Cómputo CPU-bound masivamente paralelo**: el daemon serializa runs; usa workers nativos para eso.
 
 ---
 
-## Arquitectura
+## 03 · Cómo está construido
+
+### Arquitectura en un vistazo
 
 ```mermaid
-flowchart TB
-    subgraph Clientes
+flowchart LR
+    subgraph Clientes["Consumidores"]
         CLI["hemera CLI"]
-        TLS["Cliente TLS"]
-        PEER["CLI/RPC remoto"]
+        APPS["Apps vía JSON-RPC\nUDS / TCP+TLS"]
+        STANDBY["Standby / réplica"]
     end
 
-    subgraph Daemon["hemera daemon"]
-        RPC["JSON-RPC\npeer-UID (UDS)\ntoken local (TCP)\nstreaming >256 KiB"]
-        AUTH["Auth\nstatic token\nEdDSA / RS256+JWKS"]
-        HA["HA gate\nE_NOT_LEADER\nreplica=1"]
-        LIFE["Lifecycle\nrun / run-all / batch\ntimers / tick"]
-        FID["Fidelity gate\nF0 logical · F1 workspace\nF2 process cooperativo"]
+    subgraph Hemera["Hemera daemon — un solo binario"]
+        RPC["RPC + streaming\npeer-UID / token / TLS"]
+        AUTH["Auth\nstatic · EdDSA · RS256+JWKS"]
+        HA["HA gate\nlease + fencing + réplica"]
+        LIFE["Kernel de actores\nrun · run-all · batch\ntimers"]
+        FID["Fidelity gate\nF0 · F1 · F2"]
     end
 
-    subgraph Ejecucion["Ejecución"]
+    subgraph Execution["Ejecución aislada"]
         BUILT["Builtins\nnotes · counter · echo"]
-        SAND["Sandbox\nLinux: ns+seccomp+Landlock+cgroup\nWindows: Job + AppContainer opt-in"]
-        ADP["Adaptador de proceso\nAAP v1: Python, etc."]
-        BROKER["Broker de apoyo\nwarm pool · timers\nJWKS · TLS · réplica · HA"]
+        BOX["hemesandbox\nLinux: ns+seccomp+Landlock+cgroup\nWindows: Job + AppContainer"]
+        ADP["Adaptador de proceso\nAAP v1 (cualquier lenguaje)"]
+        POOL["Broker\nauto-reposición · warm pool · timers\ntimers · JWKS · TLS · réplica"]
     end
 
-    subgraph Datos["Durabilidad por actor"]
+    subgraph Storage["Estado durable por actor"]
         META["meta.json\nsnapshot atómico"]
-        JOUR["journal.log\ncommit + fsync"]
-        MAIL["mailbox.log\neventos + seq"]
-        BLOB["blobs/<sha256>\ndedupe de estado"]
-        AUX["workspace/\ntimers · outbox · dlq"]
+        JOURNAL["journal.log\ncommit + fsync"]
+        MAILBOX["mailbox.log\neventos + seq"]
+        BLOBS["blobs/<sha256>\ndedupe + GC"]
+        AUX["workspace\ntimers · outbox · dlq"]
     end
 
     CLI --> RPC
-    TLS --> BROKER --> RPC
-    PEER --> RPC
+    APPS --> RPC
+    STANDBY --> RPC
     RPC --> AUTH --> HA --> LIFE --> FID
     FID --> BUILT
-    FID --> SAND --> ADP
-    FID -.-> BROKER
-    LIFE --> META & JOUR & MAIL & BLOB & AUX
+    FID --> BOX --> ADP
+    FID -.-> POOL
+    LIFE --> META & JOURNAL & MAILBOX & BLOBS & AUX
 ```
 
-### Ciclo de vida de un actor
-
-```mermaid
-stateDiagram-v2
-    [*] --> SUSPENDED: actor.create
-    SUSPENDED --> RUNNING: actor.run / resume / run-all
-    RUNNING --> SUSPENDED: checkpoint (generation+1)
-    RUNNING --> SUSPENDED: error de adapter (evento pendiente)
-    SUSPENDED --> SUSPENDED: suspend / inspect / outbox / dlq
-    SUSPENDED --> [*]: actor.delete
-
-    note right of SUSPENDED
-      Eventos con seq > last_processed_seq
-      se reprocesan al siguiente run.
-      Un crash a mitad de run se recupera
-      al arrancar el daemon.
-    end note
-```
-
-### Flujo de un run durable
+### Un run, paso a paso
 
 ```mermaid
 sequenceDiagram
     participant C as Cliente
     participant D as hemerad
     participant A as Actor
-    participant S as Store
+    participant S as Store durable
 
-    C->>D: actor.send-batch (10k eventos)
-    D->>S: mailbox.log + seq persistido + fsync
+    C->>D: actor.send-batch (10.000 eventos)
+    D->>S: mailbox.log + next_seq + fsync
     D-->>C: queued 10000
     C->>D: actor.run --json
-    D->>S: load meta + mailbox
+    D->>S: load meta.json + mailbox
     D->>A: restore(state) + deliver_batch
     A-->>D: ack_batch(state, reply, effects)
-    D->>S: journal commit + fsync (1 por run)
-    D->>S: meta.json atómico + blob SHA-256 si state>4 KiB
-    D-->>C: RunResult {processed:10000, wake, checkpoint}
+    D->>S: journal.log commit + fsync (1 por run)
+    D->>S: meta.json atómico + blobs SHA-256
+    D-->>C: RunResult { processed, wake, checkpoint, reply }
 ```
 
-**Un run = un fsync de journal + un snapshot atómico**, no un commit síncrono por evento. Los estados grandes >4 KiB se deduplican por SHA-256 y los blobs sin referencia se limpian con `hemera gc`.
+**La decisión de diseño que lo cambia todo:** un `run` hace **un fsync de journal y un snapshot atómico**, no un commit síncrono por evento. El mailbox ya es durable; si el daemon muere a mitad de run, al reiniciar se reprocesan exactamente los eventos con `seq > last_processed_seq`. El estado grande se guarda una vez en `blobs/<sha256>` y se referencia por hash.
 
----
-
-## Características
-
-| Capacidad | Detalle |
-|---|---|
-| **Actores durables** | `meta.json` atómico + `journal.log` append-only con fsync + mailbox por `seq`; recuperación de `RUNNING` tras crash |
-| **Recuperación crash-safe** | Replay sin pérdida ni duplicados para handlers deterministas; dedupe por secuencia |
-| **Builtins nativos** | `builtin:notes`, `builtin:counter`, `builtin:echo` con `apply_batch` O(N) |
-| **Adaptadores políglotas** | AAP v1 sobre stdio (JSON-lines): `hello`/`deliver_batch`/`ack_batch`, `emit` |
-| **Warm pool** | Broker + shim nativo Linux/Windows; wake Linux ~1,5 ms; 10k eventos warm en 57 ms |
-| **Batch multi-actor** | `actors create-batch`, `actors send-batch`, `run-all`: 100 actores × 100 eventos en 102 ms |
-| **Timers durables** | `actor schedule`, `actor timers`, `tick [--run]`; disparo en background con daemon idle |
-| **Outbox / effects** | `emit` → `outbox.log` con ids monótonos at-least-once; `actor outbox [--clear]` |
-| **Dead-letter queue** | `actor deadletter` mueve fallidos a `dlq.log`; `actor dlq [--clear]` |
-| **Streaming RPC** | Requests y replies >256 KiB por chunks (`__HEMERA_CHUNKED__`), probado 300 KB |
-| **Auth y OIDC** | `auth.token`, JWT EdDSA o RS256 con descubrimiento JWKS (`jwks_uri`), claims iss/aud/exp/kid |
-| **TLS** | Front TLS 1.2+ opcional (`tls.json`), proxy al daemon local |
-| **Aislamiento Linux** | Namespaces user/mount/pid/net/uts/ipc, seccomp, rlimits, Landlock write+read allowlist, cgroup v2 memoria/pids |
-| **Aislamiento Windows** | Job Objects (memoria/procesos/CPU/kill-on-close/watchdog) + AppContainer filesystem jail opt-in |
-| **Volúmenes** | `HEMERA_VOLUMES` / `--volume` (rw) y `--volume-ro` (ro) sobre Landlock |
-| **Dedupe + GC** | Blobs content-addressed SHA-256; `hemera gc` / `admin.gc` |
-| **Replicación y HA** | `replica.addr` → réplica async primario→standby; `ha.json` lease `flock` + fencing term + auto-promoción + `E_NOT_LEADER` |
-| **Observabilidad** | `metrics` Prometheus/JSON, `workers list`, `doctor` |
-
-### CLI esencial
-
-```bash
-hemera --root /tmp/mi-root init
-hemera --root /tmp/mi-root daemon &
-hemera --root /tmp/mi-root actor create agente --adapter builtin:notes
-hemera --root /tmp/mi-root actor send-batch agente --file eventos.tsv   # kind<TAB>payload
-hemera --root /tmp/mi-root actor run agente --json
-hemera --root /tmp/mi-root actor inspect agente
-hemera --root /tmp/mi-root metrics
-```
-
-```bash
-# Multi-actor en una llamada
-hemera actors create-batch worker --count 100 --adapter builtin:counter
-hemera actors send-batch eventos-multi.tsv      # actor<TAB>kind<TAB>payload
-hemera run-all --json
-
-# Timers, outbox, DLQ, GC
-hemera actor schedule agente --delay-ms 500 --kind tick --payload '{"ok":true}'
-hemera tick --run
-hemera actor outbox agente [--clear]
-hemera actor deadletter agente && hemera actor dlq agente
-hemera gc
-```
-
----
-
-## Quickstart
-
-```bash
-cd hemera
-bash scripts/build.sh                 # Linux/WSL: hemera + bin/hemesandbox + bin/hemepool
-# Windows:
-# pwsh -File scripts/build_windows.ps1 -BloodDir <dir> -LlvmBin <dir>
-
-./hemera --root /tmp/demo init
-./hemera --root /tmp/demo daemon &
-./hemera --root /tmp/demo actor create notas --adapter builtin:notes
-printf 'add\t{"text":"hola hemera"}\n' > /tmp/ev.tsv
-./hemera --root /tmp/demo actor send-batch notas --file /tmp/ev.tsv
-./hemera --root /tmp/demo actor run notas --json
-# Adaptador Python sandboxeado
-./hemera --root /tmp/demo actor create py --adapter process \
-  --command "python3 $PWD/adapters/python_adapter.py" --fidelity process
-./hemera --root /tmp/demo actor send-batch py --file /tmp/ev.tsv
-./hemera --root /tmp/demo actor run py --json
-```
-
-Requisitos: Linux (WSL2 Ubuntu 24.04 probado) o Windows 11 con Visual Studio Build Tools + LLVM/Clang. El build usa toolchain nativa (`~/blood`). No hay dependencias de runtime salvo libc y los helpers C incluidos.
-
----
-
-## Benchmarks
-
-Host: Intel Core Ultra 7 155U (14 CPUs lógicas), WSL2 Ubuntu 24.04, Windows 11. Host compartido: cifras direccionales, reproducibles con `hemera/scripts/bench_10k.py`, `bench_node_runtimes.py`, `bench_docker_windows.py`.
-
-### Hemera — 10.000 eventos durables
-
-| Escenario | Linux | Windows |
-|---|---:|---:|
-| counter run / send | **8,4 ms** (1,19M ev/s) / 16,9 ms | 20,2 ms (496k ev/s) / 37,9 ms |
-| notes 140 KB run / send | **11,7 ms** (852k ev/s) / 19,2 ms | 24,0 ms (416k ev/s) / 42,4 ms |
-| crash restart | 10,5 ms, correcto | 22,4 ms, correcto |
-| adapter Python 10k cold / warm | **126,1 / 57,4 ms** (174k ev/s warm) | 211,5 / 93,1 ms (107k ev/s warm) |
-| multi 100 actores create / send / run | **21,7 / 270,8 / 102,0 ms** (98k ev/s) | 170,6 / 387,1 / 338,3 ms |
-| notes data dir | **281 KB** (140 KB blob + 140 KB workspace) | ~282 KB |
+### Ciclo de vida del actor
 
 ```mermaid
-xychart-beta
-    title "10k eventos durables — wall time p50 (ms, menor = mejor)"
-    x-axis ["Hemera Linux", "Hemera Windows", "Node.js outer", "Docker durable"]
-    y-axis "ms" 0 --> 400
-    bar [8.4, 20.2, 35.75, 373.8]
+stateDiagram-v2
+    [*] --> SUSPENDED: actor.create
+    SUSPENDED --> RUNNING: run / resume / run-all
+    RUNNING --> SUSPENDED: checkpoint (generation+1)
+    RUNNING --> SUSPENDED: error del adapter (evento pendiente)
+    SUSPENDED --> SUSPENDED: suspend / inspect / outbox / dlq
+    SUSPENDED --> [*]: actor.delete
+
+    note right of SUSPENDED
+      Eventos con seq > last_processed_seq
+      se reprocesan en el siguiente run.
+      Un crash a mitad de run se recupera
+      al arrancar el daemon.
+    end note
 ```
 
-### Hemera vs otros runtimes
+### Anatomía de la durabilidad
 
-| Runtime / workload 10k | Tiempo | Throughput / notas |
-|---|---:|---|
-| **Hemera Linux** counter run | **8,4 ms** | **1.194.675 ev/s**; wake 267 µs, checkpoint 3,0 ms |
-| **Hemera Linux** notes run | **11,7 ms** | 851.956 ev/s |
-| **Hemera** adapter Python cold / warm | **126 / 57 ms** (Linux) | 79k / 174k ev/s; pool caliente |
-| **Node.js v22** kernel mismo workload (inner / outer) | 3,7 / 35,8 ms | 2,70M ev/s compute; 1 proceso por tarea |
-| **Docker** `alpine:3.20 true` (imagen caliente) | **362,5 ms p50** | baseline contenedor-por-run |
-| **Docker** `alpine` estado durable + sync | **373,8 ms p50** | ~45× más lento que Hemera por run |
-| **Docker** `python:3.12-alpine` cold | **416,7 ms p50** | Python en Docker ~3,3× más lento que adapter Hemera |
+```text
+<root>/
+├─ hemerad.sock / hemerad.addr       transporte local (UDS / TCP+token)
+├─ adapter-pool.sock / .addr         broker de pool caliente
+├─ tls.addr                          front TLS opcional
+├─ replica.addr · repl.log · repl.ack  réplica async primario→standby
+├─ ha.json · leader.active           lease/fencing POSIX
+├─ auth.token / auth.oidc.json      auth estática / OIDC JWT
+├─ blobs/<sha256>                    estado deduplicado (GC con `hemera gc`)
+└─ actors/<name>/
+   ├─ meta.json                      snapshot atómico del ActorMeta
+   ├─ journal.log                    commits append-only + fsync
+   ├─ mailbox.log                    eventos durables (seq monotónica)
+   ├─ timers.json · outbox.log · dlq.log
+   └─ workspace/                     archivos del actor
+```
 
-**Lectura:** Hemera hace un run durable de 10k eventos en **8,4 ms** — ~4,3× más rápido que lanzar Node de punta a punta (35,8 ms), ~45× más rápido que un contenedor Docker por run (373,8 ms), y con arranque políglota sandboxeado ~3,3× más rápido que Python-en-Docker. Docker sigue ganando en OCI/rootfs/red/volúmenes; Hemera gana en latencia y densidad de actores pequeños durables.
+### Aislamiento: seguridad de procesos, sin el peso de un contenedor
 
-Caveats: Docker se midió en Windows host con Docker Desktop (backend WSL2) vs Hemera/Node Linux WSL2; el estado dentro del contenedor es efímero (sin volumen host), lo que favorece a Docker.
+```mermaid
+flowchart TB
+    P["Adaptador de proceso"] -->|write workspace| OK1["✅ permitido"]
+    P -->|write fuera| NO1["❌ denegado"]
+    P -->|read allowlist / read-jail| OK2["✅ permitido"]
+    P -->|read fuera| NO2["❌ denegado"]
+    P -->|write volumen rw| OK3["✅ permitido"]
+    P -->|write volumen ro| NO3["❌ denegado"]
+    P -->|excede memoria / pids| KILL["💥 limitado / terminado"]
+```
+
+| Plataforma | Mecanismo | Qué garantiza |
+|---|---|---|
+| **Linux** | `hemesandbox` | Namespaces user/mount/pid/net/uts/ipc, `no_new_privs`, caps drop, seccomp allowlist, rlimits, Landlock write-jail + read-jail allowlist, volúmenes `--volume`/`--volume-ro`, cgroup v2 memoria/pids, `PDEATHSIG` |
+| **Windows** | `hemesandbox.exe` | Job Objects (memoria job/proceso, procesos activos, CPU, kill-on-close, watchdog padre); `--appcontainer` opt-in con perfil AppContainer + ACL workspace + `SECURITY_CAPABILITIES` |
+| **macOS** | spawn directo | Ruta de compatibilidad UDS + proceso hijo; sin sandbox, sin hardware Apple para verificar |
 
 ---
 
-## Fidelidad F0–F3
+## 04 · Lo que trae la caja
+
+| Capacidad | Estado | Qué te llevas |
+|---|---|---|
+| **Actores durables** | ✅ | `create/list/inspect/send/send-batch/run/resume/suspend/delete`, `run-all`, `actors create-batch/send-batch` |
+| **Crash recovery** | ✅ | Replay sin pérdida ni duplicados (117/117 checks de crash con `kill -9`) |
+| **Builtins nativos** | ✅ | `notes`, `counter`, `echo`; `apply_batch` O(N) |
+| **Adaptadores políglotas** | ✅ | AAP v1 (JSON-lines sobre stdio), `hello`/`deliver_batch`/`ack_batch`, `emit` → outbox |
+| **Warm pool** | ✅ | Broker + shim nativo Linux/Windows; workers sandboxeados reutilizados |
+| **Timers durables** | ✅ | `actor schedule`, `timers.json`, `tick`, disparo en background con daemon idle |
+| **Outbox / effects** | ✅ | Efectos durables at-least-once con ids monótonos (`actor outbox`) |
+| **Dead-letter queue** | ✅ | `actor deadletter` + `actor dlq` para eventos fallidos |
+| **Streaming RPC** | ✅ | Requests y replies >256 KiB chunked (`__HEMERA_CHUNKED__`), 300 KB probados |
+| **Auth / OIDC** | ✅ | Token estático, JWT EdDSA y RS256 con descubrimiento JWKS (`jwks_uri`) |
+| **TLS** | ✅ | Front TLS 1.2+ (`tls.json`) con proxy al daemon local |
+| **Dedupe + GC** | ✅ | Blobs SHA-256 content-addressed + `hemera gc` de blobs sin referencia |
+| **Replicación / HA** | ✅ POSIX | Réplica async + lease `flock` + fencing term + auto-promoción + `E_NOT_LEADER` |
+| **Observabilidad** | ✅ | `metrics` Prometheus/JSON, `workers list`, `doctor` |
+
+### Fidelidad: hasta dónde puede volver un actor
 
 | Nivel | Qué sobrevive | Hemera 0.1 |
 |---|---|---|
@@ -292,76 +303,92 @@ Caveats: Docker se midió en Windows host con Docker Desktop (backend WSL2) vs H
 | **F2 process** | F1 + estado serializable vía `quiesce/restore` | ✅ builtins y adapters cooperativos (sin heap/fds) |
 | **F3 memory** | Heap, file descriptors, sockets, trabajo en vuelo | ❌ bloqueado (requiere CRIU/root o VM/gVisor) |
 
-Con `fidelity memory` + `on_degrade=fail` el run devuelve `E_ADAPTER` y deja los eventos pendientes; con `notify` degrada a `workspace` y suma `degraded_count`.
-
 ---
 
-## Aislamiento
+## 05 · Quickstart: de cero a tu primer actor en 60 segundos
 
-| Plataforma | Mecanismo | Cobertura | Límites |
-|---|---|---|---|
-| **Linux** | `hemesandbox` | Namespaces user/mount/pid/net/uts/ipc, `no_new_privs`, caps drop, seccomp allowlist, rlimits, Landlock write-jail + read-jail allowlist, volúmenes `--volume`/`--volume-ro`, cgroup v2 memoria/pids, `PDEATHSIG` | Sin OCI/overlayfs; sin cuotas CPU/IO de cgroup; read-jail depende de allowlist |
-| **Windows** | `hemesandbox.exe` | Job Objects (memoria/procesos/CPU/kill-on-close/watchdog), `--appcontainer` opt-in con ACL workspace + SID AppContainer | AppContainer no default; Python requiere ACL en su directorio; sin política de red |
-| **macOS** | spawn directo | UDS + proceso hijo | Sin sandbox; sin hardware Apple para verificar |
-| **Docker (referencia)** | contenedor | rootfs OCI completo, volúmenes, red, cgroups maduros | ~363–374 ms por arranque de contenedor |
+```bash
+cd hemera
+bash scripts/build.sh                 # Linux/WSL: hemera + bin/hemesandbox + bin/hemepool
+# Windows: pwsh -File scripts/build_windows.ps1 -BloodDir <dir> -LlvmBin <dir>
 
-```mermaid
-flowchart TB
-    P["Proceso adapter"] -->|write workspace| OK1["✅ permitido"]
-    P -->|write fuera| NO1["❌ denegado"]
-    P -->|read allowlist/read-jail| OK2["✅ permitido"]
-    P -->|read fuera| NO2["❌ denegado"]
-    P -->|write volumen rw| OK3["✅ permitido"]
-    P -->|write volumen ro| NO3["❌ denegado"]
-    P -->|excede memoria/pids| KILL["💥 limitado/terminado"]
+./hemera --root /tmp/demo init
+./hemera --root /tmp/demo daemon &
+./hemera --root /tmp/demo actor create notas --adapter builtin:notes
+
+printf 'add\t{"text":"hola hemera"}\n' > /tmp/ev.tsv
+./hemera --root /tmp/demo actor send-batch notas --file /tmp/ev.tsv
+./hemera --root /tmp/demo actor run notas --json
 ```
 
+```bash
+# Adaptador Python sandboxeado (AAP)
+./hemera --root /tmp/demo actor create py --adapter process \
+  --command "python3 $PWD/adapters/python_adapter.py" --fidelity process
+./hemera --root /tmp/demo actor send-batch py --file /tmp/ev.tsv
+./hemera --root /tmp/demo actor run py --json
+
+# 100 actores en una llamada
+./hemera --root /tmp/demo actors create-batch worker --count 100 --adapter builtin:counter
+./hemera --root /tmp/demo actors send-batch eventos-multi.tsv   # actor<TAB>kind<TAB>payload
+./hemera --root /tmp/demo run-all --json
+
+# Timers, outbox, DLQ, GC, métricas
+./hemera --root /tmp/demo actor schedule notas --delay-ms 500 --kind tick --payload '{}'
+./hemera --root /tmp/demo tick --run
+./hemera --root /tmp/demo actor outbox notas [--clear]
+./hemera --root /tmp/demo actor deadletter notas && ./hemera --root /tmp/demo actor dlq notas
+./hemera --root /tmp/demo gc && ./hemera --root /tmp/demo doctor
+```
+
+Requisitos: Linux (WSL2 Ubuntu 24.04 probado) o Windows 11 con Visual Studio Build Tools + LLVM/Clang; toolchain nativa en `~/blood`. Sin dependencias de runtime más allá de libc y los helpers C incluidos.
+
 ---
 
-## Verificación
+## 06 · Verificación: confianza medida, no prometida
 
-| Suite | Resultado | Comando |
+| Suite | Resultado | Qué cubre |
 |---|---:|---|
-| Integración Linux | **149 / 149** | `hemera/scripts/integration_test.sh` |
-| Crash/replay (`kill -9`, exactly-once) | **117 / 117** | `hemera/scripts/crash_test.sh` |
-| Bench QA Linux | **49 / 49** | `hemera/scripts/bench.sh` |
-| Sandbox Linux | **130 / 130** | `hemera/c/test_sandbox.sh` |
-| Read-jail + volúmenes | **14 / 14** | `hemera/c/test_read_jail.sh` |
-| Advanced (timers, F2/F3, dedupe, streaming, auth, HA, GC) | **31 / 31** | `hemera/scripts/test_advanced.sh` |
-| TLS + OIDC RS256/JWKS | **9 / 9** | `hemera/scripts/test_tls_oidc.sh` |
-| Adapter Python AAP | **17 / 17** | `hemera/adapters/test_python_adapter.py` |
-| Unit tests del core | **26 / 26** | unit tests nativos en `hemera/` |
-| Windows core | **27 / 27** | `hemera/scripts/test_windows.ps1` |
-| Windows sandbox helper | **28 / 28** | `hemera/c/test_sandbox_win.ps1` |
-| Windows AppContainer jail | **5 / 5** | `hemera/c/test_appcontainer_win.ps1` |
+| Integración Linux | **149 / 149** | CLI, RPC, lifecycle, batch, métricas, errores |
+| Crash/replay (`kill -9`, exactly-once) | **117 / 117** | cortes a mitad de run, recuperación, leases |
+| Bench QA Linux | **49 / 49** | latencia/throughput/RSS |
+| Sandbox Linux | **130 / 130** | namespaces, seccomp, Landlock, cgroups, rlimits |
+| Read-jail + volúmenes | **14 / 14** | allowlist de lectura, `--volume` rw/ro |
+| Advanced | **31 / 31** | timers, F2/F3, dedupe, streaming, auth, HA, GC |
+| TLS + OIDC RS256/JWKS | **9 / 9** | validez, aud/exp/kid/firma, TLS + chunked RPC |
+| Adapter Python AAP | **17 / 17** | protocolo, batch, errores, EOF |
+| Unit tests del core | **26 / 26** | lógica de actores y utilidades |
+| Windows core | **27 / 27** | CLI, RPC TCP, seguridad, persistencia |
+| Windows sandbox helper | **28 / 28** | Job Objects, límites, watchdog |
+| Windows AppContainer jail | **5 / 5** | escritura dentro permitida, fuera denegada |
 
-Total: **602 checks verdes** en Linux + Windows, más 10k benchmarks correctos en ambas plataformas.
-
----
-
-## Límites honestos
-
-1. **F3 memoria completa** requiere CRIU con root o microVM/gVisor; no está disponible en este entorno (F2 cooperativo sí está implementado y verificado).
-2. **macOS** sin sandbox y sin verificación en hardware Apple.
-3. **OCI images / volúmenes de contenedor** no implementados (no hay runtime OCI/root en WSL; volúmenes Hemera = allowlist de Landlock).
-4. **HA**: réplica async + lease `flock` + fencing + auto-promoción POSIX verificados; sin consenso multi-máquina ni lease HA en Windows.
-5. **Windows AppContainer** es opt-in (`HEMERA_WIN_APP_CONTAINER=1`) y requiere ACL de lectura/ejecución para intérpretes como Python.
-6. **Prototipo 0.1**: el core usa una toolchain nativa pre-alpha que cambia con frecuencia; no es producción endurecida.
+**602 checks verdes** en Linux + Windows, más 10k benchmarks correctos en ambas plataformas.
 
 ---
 
-## Mapa del repositorio
+## 07 · Transparencia: límites y bloqueos
+
+1. **F3 memoria completa** — requiere CRIU con root o microVM/gVisor; ausente en este entorno. F2 cooperativo sí está implementado y verificado.
+2. **macOS** — sin sandbox y sin verificación en hardware Apple; solo ruta de compatibilidad.
+3. **OCI images / volúmenes de contenedor** — no implementados (sin runtime OCI/root en el entorno). Los volúmenes Hemera son paths allowlist de Landlock (`--volume` / `--volume-ro`).
+4. **HA** — réplica async + lease POSIX + fencing + auto-promoción verificados; sin consenso multi-máquina ni lease HA en Windows.
+5. **Windows AppContainer** — opt-in (`HEMERA_WIN_APP_CONTAINER=1`); intérpretes como Python requieren ACL de lectura/ejecución para el SID AppContainer.
+6. **Prototipo 0.1** — toolchain nativa pre-alpha; no es producción endurecida.
+
+---
+
+## 08 · Documentación y mapa del proyecto
 
 ```text
 HEMERA/
-├─ README.md                       ← este documento (Hemera runtime)
+├─ README.md                       ← esta portada
 ├─ docs/
 │  ├─ 01–12                        ← investigación y diseño de fase 0
 │  ├─ 13-implementation-report.md  ← informe de implementación (§1–21)
 │  └─ 14-code-review.md            ← revisión adversarial
-└─ hemera/                         ← implementación del runtime
+└─ hemera/                         ← runtime completo
    ├─ src/                         ← daemon, runtime, store, actores, RPC
-   ├─ adapters/                    ← adapter Python AAP, broker warm pool
+   ├─ adapters/                    ← adapter Python AAP + broker warm pool
    ├─ c/                           ← hemesandbox Linux/Windows, hemepool shims, tests
    ├─ scripts/                     ← build, tests, benchmarks
    ├─ tests/                       ← informes y JSON de benchmarks
@@ -370,17 +397,23 @@ HEMERA/
    └─ README.md                    ← guía técnica detallada
 ```
 
-## Documentación
-
-- [`hemera/README.md`](hemera/README.md) — guía técnica, CLI, manifiestos, arquitectura y límites.
-- [`hemera/docs/REFERENCE.md`](hemera/docs/REFERENCE.md) — flags, RPC, AAP v1, almacenamiento, errores.
-- [`docs/13-implementation-report.md`](docs/13-implementation-report.md) — mapeo de requisitos y rondas de implementación.
-- [`docs/14-code-review.md`](docs/14-code-review.md) — revisión adversarial.
-- [`hemera/tests/BENCHMARK_10K.md`](hemera/tests/BENCHMARK_10K.md) — bench 10k detallado (Updates 1–7).
-- [`hemera/tests/HEMERA_VS_NODE_DOCKER.md`](hemera/tests/HEMERA_VS_NODE_DOCKER.md) — Hemera vs Node.js vs Docker.
-- [`hemera/tests/COMPARISON.md`](hemera/tests/COMPARISON.md) — comparativas vs SQLite/Python/Docker.
-- [`hemera/tests/PLATFORM_BENCHMARKS.md`](hemera/tests/PLATFORM_BENCHMARKS.md) — Linux vs Windows vs macOS IR.
+| Documento | Contenido |
+|---|---|
+| [`hemera/README.md`](hemera/README.md) | Guía técnica, CLI, manifiestos, arquitectura y límites |
+| [`hemera/docs/REFERENCE.md`](hemera/docs/REFERENCE.md) | Flags, RPC, AAP v1, almacenamiento, códigos de error |
+| [`hemera/tests/BENCHMARK_10K.md`](hemera/tests/BENCHMARK_10K.md) | Bench 10k detallado por ronda (Updates 1–7) |
+| [`hemera/tests/HEMERA_VS_NODE_DOCKER.md`](hemera/tests/HEMERA_VS_NODE_DOCKER.md) | Hemera vs Node.js v22 vs Docker |
+| [`hemera/tests/COMPARISON.md`](hemera/tests/COMPARISON.md) | Comparativas vs SQLite/Python/Docker |
+| [`hemera/tests/PLATFORM_BENCHMARKS.md`](hemera/tests/PLATFORM_BENCHMARKS.md) | Linux vs Windows vs macOS IR |
+| [`docs/13-implementation-report.md`](docs/13-implementation-report.md) | Mapeo de requisitos y evolución |
+| [`docs/14-code-review.md`](docs/14-code-review.md) | Revisión adversarial |
 
 ---
 
-*Hemera 0.1 — runtime de actores persistentes. Prototipo de ingeniería, no producción. 30 de diciembre de 2026.*
+### Hemera 0.1
+
+**El estado de tus agentes deja de ser un problema de infraestructura.**
+
+*Runtime de actores persistentes · open source · hecho para durar más que el proceso.*
+
+**https://github.com/Ddm140207/Hemera**
