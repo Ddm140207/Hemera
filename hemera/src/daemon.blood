@@ -378,11 +378,69 @@ fn auth_allowed(root: str, token: str) -> bool needs { std.sys.Fs, std.sys.Clock
     !has_static && !has_oidc
 }
 
+fn auth_identity(root: str, token: str) -> (bool, str, str) needs { std.sys.Fs, std.sys.Clock } {
+    // Optional RBAC token file: lines "token:role:tenant" (role admin|writer|reader).
+    let tfile = std.path.join(root, "auth.tokens")
+    let has_tokens = try { std.sys.Fs.exists(tfile)? } catch { _ => false }
+    if has_tokens {
+        let text = try { std.sys.Fs.read_text(tfile)? } catch { _ => "" }
+        for line in text.lines() {
+            let l = line.trim()
+            if l.len() == 0u64 { continue }
+            let parts = l.split(":")
+            if parts.len() >= 3u64 && token.len() > 0u64 && parts[0] == token {
+                return (true, parts[1].clone(), parts[2].clone())
+            }
+        }
+        return (false, "".clone(), "".clone())
+    }
+    if auth_allowed(root, token) {
+        return (true, "admin".clone(), "*".clone())
+    }
+    (false, "".clone(), "".clone())
+}
+
 fn dispatch(root: str, req: RpcRequest, allow_trusted: bool) -> RpcResponse needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc } {
     let id = req.id
     let want_json = req.flag == "json"
-    if !auth_allowed(root, req.auth) {
+    let (auth_ok, role, tenant) = auth_identity(root, req.auth)
+    if !auth_ok {
         return err_resp(id, "E_AUTH", "invalid or missing auth token")
+    }
+    if role == "reader" && (is_mutation_method(req.method) || req.method == "admin.gc" || req.method == "admin.compact" || req.method == "admin.verify" || req.method == "admin.capabilities") {
+        // verify/capabilities are read only; all mutating methods and maintenance are forbidden.
+        if req.method != "admin.verify" && req.method != "admin.capabilities" {
+            return err_resp(id, "E_FORBIDDEN", "reader role cannot perform ${req.method}")
+        }
+    }
+    if tenant != "*" {
+        let prefix = "${tenant}."
+        let scoped = req.method.starts_with("actor.") && req.method != "actor.list"
+        if scoped && !req.name.starts_with(prefix) {
+            return err_resp(id, "E_FORBIDDEN", "actor ${req.name} is outside tenant ${tenant}")
+        }
+        if req.method == "actors.create_batch" && !req.name.starts_with(prefix) {
+            return err_resp(id, "E_FORBIDDEN", "actor prefix is outside tenant ${tenant}")
+        }
+        if req.method == "actors.run_batch" && req.name != "*" {
+            for line in req.payload.split("\n") {
+                let ln = line.trim()
+                if ln.len() > 0u64 && !ln.starts_with(prefix) {
+                    return err_resp(id, "E_FORBIDDEN", "actor ${ln} is outside tenant ${tenant}")
+                }
+            }
+        }
+        if req.method == "actors.send_batch" {
+            for line in req.payload.split("\n") {
+                let ln = line.trim()
+                if ln.len() == 0u64 { continue }
+                let tab = ln.find("\t") ?? std.u64.MAX
+                let an = if tab < ln.len() { ln[0u64..tab].clone() } else { ln.clone() }
+                if !an.starts_with(prefix) {
+                    return err_resp(id, "E_FORBIDDEN", "actor ${an} is outside tenant ${tenant}")
+                }
+            }
+        }
     }
     if !ha_write_allowed(root, req.method, req.replica == "1") {
         return err_resp(id, "E_NOT_LEADER", "node is standby: mutation requires the leader lease")
@@ -412,6 +470,33 @@ fn dispatch(root: str, req: RpcRequest, allow_trusted: bool) -> RpcResponse need
         if !valid_name(m.name) {
             return err_resp(id, "E_NAME", "invalid actor name (use 1-64 chars of A-Z a-z 0-9 _ - .)")
         }
+        if tenant != "*" && !m.name.starts_with("${tenant}.") {
+            return err_resp(id, "E_FORBIDDEN", "actor name must start with ${tenant}.")
+        }
+        {
+            // Per tenant actor quota: <root>/tenants/<tenant>.quota file with max actors.
+            // Tenant namespace is the dot prefix of the actor name (e.g. acme.a1 -> acme).
+            let dotpos = m.name.find(".") ?? std.u64.MAX
+            if dotpos < m.name.len() {
+                let tname = m.name[0u64..dotpos].clone()
+                let qpath = std.path.join(std.path.join(root, "tenants"), "${tname}.quota")
+                let has_q = try { std.sys.Fs.exists(qpath)? } catch { _ => false }
+                if has_q {
+                    let qtext = try { std.sys.Fs.read_text(qpath)? } catch { _ => "" }
+                    let max_actors = std.num.parse_u64(qtext.trim()) ?? 0u64
+                    if max_actors > 0u64 {
+                        let names_q = try { store_list_actor_names(root)? } catch { _ => Vec.new<str>() }
+                        let used = 0u64
+                        for qi in 0..names_q.len() {
+                            if names_q[qi].starts_with("${tname}.") { used += 1u64 }
+                        }
+                        if used >= max_actors {
+                            return err_resp(id, "E_QUOTA", "tenant ${tname} actor quota reached (${used}/${max_actors})")
+                        }
+                    }
+                }
+            }
+        }
         let is_builtin = m.adapter == "builtin:notes" || m.adapter == "builtin:counter" || m.adapter == "builtin:echo"
         let is_process = m.adapter == "process" && m.command.len() > 0u64
         if !is_builtin && !is_process {
@@ -434,6 +519,7 @@ fn dispatch(root: str, req: RpcRequest, allow_trusted: bool) -> RpcResponse need
         let names = try { store_list_actor_names(root)? } catch { std.sys.IoError { .. } => { return err_resp(id, "E_IO", "cannot list actors") } }
         let views: Vec<ActorView> = Vec.new<ActorView>()
         for i in 0..names.len() {
+            if tenant != "*" && !names[i].starts_with("${tenant}.") { continue }
             let m = try { store_load_meta(root, names[i])? } catch { _ => { continue } }
             let v = try { actor_view(root, m)? } catch { _ => { continue } }
             views.push(v)

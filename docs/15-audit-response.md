@@ -123,3 +123,14 @@ ext_retry_ns, last_error_kind, circuit_open. Errors are classified permanent vs 
 - **Per actor secrets (#12)**: hemesa secret set|list|rm, manifest flag --secrets A,B, ActorMeta.secrets stores names only; runtime injects NAME=value into the adapter process environment from <root>/secrets/<NAME> at spawn; pool is bypassed for secret bearing actors so env injection is explicit. Meta snapshots never contain secret values. Verified: probe script received API_KEY=sk-super-secret; grep on meta.json found 0 occurrences.
 - **Plugin registry and capabilities (#14)**: plugins/registry.json versioned catalog (builtins, process-python, storage-local, auth-oidc, tls-front); dmin.capabilities / hemera capabilities returns protocol, AAP version, builtins, adapters and plugins from <root>/plugins.json. Verified with empty and custom plugin lists.
 - Still open from the 15 item audit: distributed Raft consensus (#1), microVM backend (#3), F3 memory checkpoints (#4), multi tenancy/RBAC with per tenant quotas (#5), concurrent fair scheduler (#6), macOS sandbox (#13). These require either multi host test infrastructure or root/microVM capabilities, or a larger scheduler and auth refactor.
+
+## Round 4 addition: multi tenancy / RBAC / quotas (#5)
+
+- uth.tokens file: lines 	oken:role:tenant (roles admin, writer, reader; tenant * or namespace name).
+- Tenant namespaces: actors in tenant cme must be named cme.<actor>; cross tenant create, inspect, send, run and batch operations return E_FORBIDDEN; ctor.list is filtered to the caller tenant.
+- Per tenant actor quota: <root>/tenants/<tenant>.quota contains max actors; create beyond quota returns E_QUOTA (applies to admin too).
+- Reader role can inspect, list, verify and read capabilities but mutating methods return E_FORBIDDEN.
+- Verified by hemera/scripts/test_rbac.sh: no token E_AUTH, admin creates acme.a1/a2, acme.a3 rejected E_QUOTA (2/2), beta cross tenant create/inspect rejected E_FORBIDDEN, acme writer send/run works, reader list shows only acme actors and send is rejected, reader verify ok.
+- Retry/secret/capabilities proof script added as hemera/scripts/test_retry_secrets.sh.
+
+Remaining open items in the audit: #1 distributed Raft consensus, #3 microVM backend, #4 F3 CRIU/VM memory, #6 concurrent fair scheduler, #13 macOS sandbox (hardware). All other items are implemented and verified with the scripts above.
