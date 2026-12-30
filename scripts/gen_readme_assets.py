@@ -83,11 +83,11 @@ for val, label, col in chips:
     b.append(f'<text x="{x+16}" y="262" font-family="{FONT}" font-size="9" fill="{MUTED}"> </text>')
     b.append(f'<text x="{x+102}" y="250" font-family="{FONT}" font-size="13" fill="{MUTED}">{esc(label)}</text>')
     x += 262
-svg("logo-banner.svg", 1200, 300, "\n".join(b))
+svg("logo_banner.svg", 1200, 300, "\n".join(b))
 
 # ---------------------------------------------------------------- head to head
 b = []
-b.append(f'<text x="56" y="58" font-family="{FONT}" font-size="34" font-weight="800" fill="{TXT}">HEAD-TO-HEAD: HOW MUCH FASTER IS HEMERA?</text>')
+b.append(f'<text x="56" y="58" font-family="{FONT}" font-size="34" font-weight="800" fill="{TXT}">HEAD TO HEAD: HOW MUCH FASTER IS HEMERA?</text>')
 b.append(f'<text x="56" y="86" font-family="{FONT}" font-size="16" fill="{MUTED}">Same host family · 10,000 durable events per run · higher x = Hemera advantage</text>')
 cards = [
     ("45×", "faster than Docker", "8.4 ms vs 373.8 ms\nper durable actor run", VIOLET, CYAN),
@@ -115,11 +115,11 @@ for label, pct, val, grad in items:
     b.append(f'<rect x="220" y="{y}" width="{max(14, 700*pct/100):.1f}" height="20" rx="8" fill="{grad}"/>')
     b.append(f'<text x="940" y="{y+15}" font-family="{MONO}" font-size="13" font-weight="700" fill="{TXT}">{esc(val)}</text>')
     y += 32
-svg("head-to-head.svg", 1200, 480, "\n".join(b))
+svg("head_to_head.svg", 1200, 480, "\n".join(b))
 
 # ---------------------------------------------------------------- hero benchmark
 b = []
-b.append(f'<text x="56" y="56" font-family="{FONT}" font-size="32" font-weight="800" fill="{TXT}">10,000 DURABLE EVENTS — WALL TIME</text>')
+b.append(f'<text x="56" y="56" font-family="{FONT}" font-size="32" font-weight="800" fill="{TXT}">10,000 DURABLE EVENTS: WALL TIME</text>')
 b.append(f'<text x="56" y="84" font-family="{FONT}" font-size="16" fill="{MUTED}">Lower is better · includes durable mailbox, journal fsync, atomic snapshot · p50</text>')
 rows = [("Hemera Linux", 8.4, "8.4 ms · 1.19M ev/s", "url(#barHemera)", "1.0"),
         ("Hemera Windows", 20.2, "20.2 ms · 496k ev/s", "url(#barWin)", "1.0"),
@@ -143,14 +143,14 @@ for label, val, txt, grad, _ in rows:
     y += 62
 b.append(f'<rect x="56" y="392" width="1088" height="1" fill="{GRID}"/>')
 b.append(f'<text x="56" y="424" font-family="{FONT}" font-size="14" fill="{MUTED}">Hemera does one journal fsync + one atomic snapshot per run, not one synchronous commit per event.</text>')
-b.append(f'<text x="56" y="448" font-family="{FONT}" font-size="13" fill="{VIOLET}">~45× faster per run than a Docker container-per-actor policy · ~4.3× faster end-to-end than spawning Node.js</text>')
-svg("hero-benchmark.svg", 1200, 480, "\n".join(b))
+b.append(f'<text x="56" y="448" font-family="{FONT}" font-size="13" fill="{VIOLET}">~45× faster per run than a Docker container-per-actor policy · ~4.3× faster end to end than spawning Node.js</text>')
+svg("hero_benchmark.svg", 1200, 480, "\n".join(b))
 
 # ---------------------------------------------------------------- terminal colored ASCII chart
 lines = [
     ("$ hemera bench 10k --durable", MUTED),
     ("", TXT),
-    ("10,000 DURABLE EVENTS · WALL TIME p50", TXT),
+    ("10,000 DURABLE EVENTS: WALL TIME p50", TXT),
     ("", TXT),
     ("Hemera Linux    ", GREEN, "8.4 ms   ", "████████████████████████████████  ", "1.19M ev/s"),
     ("Hemera Windows  ", CYAN, "20.2 ms  ", "███████████████████████████████   ", "496k ev/s"),
@@ -158,12 +158,12 @@ lines = [
     ("Docker durable  ", PINK, "373.8 ms ", "████████████████████              ", "26.7k ev/s"),
     ("", TXT),
     ("WINNER: HEMERA  ·  ~45× faster than Docker per durable run", AMBER),
-    ("                  ~4.3× faster end-to-end than Node.js", AMBER),
+    ("                  ~4.3× faster end to end than Node.js", AMBER),
 ]
 b = []
 b.append(f'<rect x="20" y="20" width="1160" height="430" rx="18" fill="#070B14" stroke="{GRID}"/>')
 b.append(f'<circle cx="52" cy="50" r="7" fill="#FB7185"/><circle cx="76" cy="50" r="7" fill="{AMBER}"/><circle cx="100" cy="50" r="7" fill="{GREEN}"/>')
-b.append(f'<text x="590" y="55" text-anchor="middle" font-family="{MONO}" font-size="12" fill="{MUTED}">hemera — benchmark terminal</text>')
+b.append(f'<text x="590" y="55" text-anchor="middle" font-family="{MONO}" font-size="12" fill="{MUTED}">hemera : benchmark terminal</text>')
 y = 98
 for item in lines:
     if len(item) == 2:
@@ -180,11 +180,11 @@ for item in lines:
         b.append(f'<text x="360" y="{y}" font-family="{MONO}" font-size="19" fill="{c}">{esc(bar)}</text>')
         b.append(f'<text x="820" y="{y}" font-family="{MONO}" font-size="17" fill="{MUTED}">{esc(tail)}</text>')
         y += 42
-svg("terminal-benchmark.svg", 1200, 470, "\n".join(b))
+svg("terminal_benchmark.svg", 1200, 470, "\n".join(b))
 
 # ---------------------------------------------------------------- adapter pool
 b = []
-b.append(f'<text x="56" y="56" font-family="{FONT}" font-size="32" font-weight="800" fill="{TXT}">POLYGLOT WORKERS — COLD VS WARM POOL</text>')
+b.append(f'<text x="56" y="56" font-family="{FONT}" font-size="32" font-weight="800" fill="{TXT}">POLYGLOT WORKERS : COLD VS WARM POOL</text>')
 b.append(f'<text x="56" y="84" font-family="{FONT}" font-size="16" fill="{MUTED}">Sandboxed Python adapter · 10k mixed events · wall time ms (lower is better)</text>')
 groups = [("Linux", 126.1, 57.4, "126 ms", "57 ms", "174k ev/s warm"), ("Windows", 211.5, 93.1, "211 ms", "93 ms", "107k ev/s warm")]
 maxv = 240.0
@@ -205,11 +205,11 @@ b.append(f'<rect x="820" y="140" width="300" height="110" rx="14" fill="{PANEL}"
 b.append(f'<text x="840" y="172" font-family="{FONT}" font-size="14" font-weight="700" fill="{TXT}">Reference: Python-in-Docker</text>')
 b.append(f'<text x="840" y="204" font-family="{FONT}" font-size="34" font-weight="900" fill="{PINK}">417 ms</text>')
 b.append(f'<text x="840" y="230" font-family="{FONT}" font-size="12.5" fill="{MUTED}">cold start · Hemera is 3.3× faster Linux</text>')
-svg("adapter-pool.svg", 1200, 470, "\n".join(b))
+svg("adapter_pool.svg", 1200, 470, "\n".join(b))
 
 # ---------------------------------------------------------------- multi actor
 b = []
-b.append(f'<text x="56" y="56" font-family="{FONT}" font-size="32" font-weight="800" fill="{TXT}">MULTI-ACTOR SCALE — 100 ACTORS × 100 EVENTS</text>')
+b.append(f'<text x="56" y="56" font-family="{FONT}" font-size="32" font-weight="800" fill="{TXT}">MULTI ACTOR SCALE: 100 ACTORS × 100 EVENTS</text>')
 b.append(f'<text x="56" y="84" font-family="{FONT}" font-size="16" fill="{MUTED}">Linux · one RPC per phase · 10,000 durable events total · ms</text>')
 ops = [("Create 100 actors", 21.7, "21.7 ms", "url(#barHemera)"), ("Enqueue 10k events", 270.8, "270.8 ms", "url(#barWin)"), ("Run-all 100 actors", 102.0, "102.0 ms", "url(#barNode)")]
 y = 130
@@ -221,12 +221,12 @@ for label, val, txt, grad in ops:
     b.append(f'<rect x="320" y="{y}" width="{bw:.1f}" height="34" rx="10" fill="{grad}"/>')
     b.append(f'<text x="{320+bw+14:.1f}" y="{y+23}" font-family="{MONO}" font-size="15" font-weight="800" fill="{TXT}">{esc(txt)}</text>')
     y += 64
-b.append(f'<text x="56" y="356" font-family="{FONT}" font-size="14" fill="{CYAN}">98k events/s running 100 actors in parallel — without 100 CLI processes or 100 containers.</text>')
-svg("multi-actor.svg", 1200, 400, "\n".join(b))
+b.append(f'<text x="56" y="356" font-family="{FONT}" font-size="14" fill="{CYAN}">98k events/s running 100 actors in parallel : without 100 CLI processes or 100 containers.</text>')
+svg("multi_actor.svg", 1200, 400, "\n".join(b))
 
 # ---------------------------------------------------------------- simple architecture (non-technical)
 b = []
-b.append(f'<text x="56" y="52" font-family="{FONT}" font-size="30" font-weight="800" fill="{TXT}">HOW HEMERA WORKS — IN ONE PICTURE</text>')
+b.append(f'<text x="56" y="52" font-family="{FONT}" font-size="30" font-weight="800" fill="{TXT}">HOW HEMERA WORKS IN ONE PICTURE</text>')
 boxes = [
     (56, 110, 250, 120, "YOUR AGENTS & APPS", "CLI · JSON-RPC · TLS\nDocker-style API simplicity", VIOLET),
     (370, 110, 280, 120, "HEMERA RUNTIME", "Actors · timers · batches\nauth · streaming · HA", CYAN),

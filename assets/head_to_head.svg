@@ -31,7 +31,7 @@
 </defs>
 <rect width="1200" height="480" fill="url(#bg)"/>
 <rect width="1200" height="480" fill="url(#dots)" opacity="0.55"/>
-<text x="56" y="58" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="34" font-weight="800" fill="#E6EDF7">HEAD-TO-HEAD: HOW MUCH FASTER IS HEMERA?</text>
+<text x="56" y="58" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="34" font-weight="800" fill="#E6EDF7">HEAD TO HEAD: HOW MUCH FASTER IS HEMERA?</text>
 <text x="56" y="86" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="16" fill="#8FA3BF">Same host family · 10,000 durable events per run · higher x = Hemera advantage</text>
 <rect x="56" y="112" width="258" height="168" rx="18" fill="#121A2E" stroke="#8B5CF6" stroke-opacity="0.55" filter="url(#shadow)"/>
 <rect x="56" y="112" width="258" height="6" rx="3" fill="#8B5CF6"/>

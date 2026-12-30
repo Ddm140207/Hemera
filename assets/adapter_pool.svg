@@ -31,7 +31,7 @@
 </defs>
 <rect width="1200" height="470" fill="url(#bg)"/>
 <rect width="1200" height="470" fill="url(#dots)" opacity="0.55"/>
-<text x="56" y="56" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="32" font-weight="800" fill="#E6EDF7">POLYGLOT WORKERS — COLD VS WARM POOL</text>
+<text x="56" y="56" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="32" font-weight="800" fill="#E6EDF7">POLYGLOT WORKERS : COLD VS WARM POOL</text>
 <text x="56" y="84" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="16" fill="#8FA3BF">Sandboxed Python adapter · 10k mixed events · wall time ms (lower is better)</text>
 <text x="230" y="126" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="20" font-weight="800" fill="#E6EDF7">Linux</text>
 <rect x="110" y="259.2" width="92" height="120.8" rx="12" fill="url(#barWorse)"/>

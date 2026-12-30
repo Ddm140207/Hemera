@@ -31,7 +31,7 @@
 </defs>
 <rect width="1200" height="370" fill="url(#bg)"/>
 <rect width="1200" height="370" fill="url(#dots)" opacity="0.55"/>
-<text x="56" y="52" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="30" font-weight="800" fill="#E6EDF7">HOW HEMERA WORKS — IN ONE PICTURE</text>
+<text x="56" y="52" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="30" font-weight="800" fill="#E6EDF7">HOW HEMERA WORKS IN ONE PICTURE</text>
 <rect x="56" y="110" width="250" height="120" rx="16" fill="#121A2E" stroke="#8B5CF6" stroke-opacity="0.6" filter="url(#shadow)"/>
 <text x="181.0" y="150" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="800" fill="#8B5CF6">YOUR AGENTS &amp; APPS</text>
 <text x="181.0" y="178" text-anchor="middle" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3BF">CLI · JSON-RPC · TLS</text>
