@@ -113,12 +113,38 @@ fn is_mutation_method(method: str) -> bool {
         || method == "actor.dlq.clear"
 }
 
+fn quorum_enabled(root: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(std.path.join(root, "quorum.json"))? } catch { _ => false }
+}
+
+/// Wait until the external Raft/quorum gateway has acknowledged (raft.ack) the
+/// current request log offset. Returns false on timeout -> caller answers
+/// E_QUORUM, fencing mutations that did not reach a majority.
+fn quorum_wait(root: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let timeout_ms = std.num.parse_u64(std.sys.Env.var_non_empty("HEMERA_QUORUM_TIMEOUT_MS") ?? "1500") ?? 1500u64
+    let repl_path = std.path.join(root, "repl.log")
+    let target = try { std.sys.Fs.stat(repl_path)?.len } catch { _ => 0u64 }
+    let ack_path = std.path.join(root, "raft.ack")
+    let waited = 0u64
+    while waited <= timeout_ms {
+        let atext = try { std.sys.Fs.read_text(ack_path)? } catch { _ => "" }
+        let acked = std.num.parse_u64(atext.trim()) ?? 0u64
+        if acked >= target {
+            return true
+        }
+        std.sys.Clock.sleep(std.time.millis(5i64))
+        waited += 5u64
+    }
+    false
+}
+
 fn replicate_request(root: str, method: str, wire: str) needs { std.sys.Fs } {
     if !is_mutation_method(method) {
         return
     }
     let has = try { std.sys.Fs.exists(std.path.join(root, "replica.addr"))? } catch { _ => false }
-    if !has {
+    let has_q = try { std.sys.Fs.exists(std.path.join(root, "quorum.json"))? } catch { _ => false }
+    if !has && !has_q {
         return
     }
     let _ = try { store_append_replica(root, "${wire}\n")?; false } catch { _ => true }
@@ -1253,7 +1279,12 @@ fn handle_conn_win(root: str, conn: std.os.Fd, allow_trusted: bool) needs { std.
     if resp.ok {
         replicate_request(root, mname, req_wire)
     }
-    send_rpc_tcp(conn, std.json.encode(resp))
+    let out_resp = if resp.ok && is_mutation_method(mname) && quorum_enabled(root) && !quorum_wait(root) {
+        err_resp(resp.id, "E_QUORUM", "mutation not confirmed by Raft quorum majority")
+    } else {
+        resp
+    }
+    send_rpc_tcp(conn, std.json.encode(out_resp))
 }
 fn handle_conn(root: str, conn: std.os.Fd, allow_trusted: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc, std.sys.Net } {
     if is_windows_target() {
@@ -1289,7 +1320,12 @@ fn handle_conn(root: str, conn: std.os.Fd, allow_trusted: bool) needs { std.sys.
     if resp.ok {
         replicate_request(root, mname, req_wire)
     }
-    send_rpc_unix(conn, std.json.encode(resp))
+    let out_resp = if resp.ok && is_mutation_method(mname) && quorum_enabled(root) && !quorum_wait(root) {
+        err_resp(resp.id, "E_QUORUM", "mutation not confirmed by Raft quorum majority")
+    } else {
+        resp
+    }
+    send_rpc_unix(conn, std.json.encode(out_resp))
 }
 
 /// Start the optional Linux warm adapter pool broker (Python, detached).

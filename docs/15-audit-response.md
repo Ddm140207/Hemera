@@ -162,3 +162,11 @@ un-all remains sequential for safety.
 - **#1 Raft request log integration**: xperiments/test_raft_daemon_log.py (7/7) starts a real Hemera daemon, captures real mutating RPCs in 
 epl.log, commits each line through a 3 node Raft cluster (leader election, majority commit, follower catch up), then kills the Raft leader, commits more daemon mutations under the new leader/term, and finally removes quorum proving new daemon mutations cannot commit without majority. Persistence and fencing remain verified by xperiments/test_raft.py (11/11).
 - Remaining environment blocked: #3 microVM backend (no root/runtime), #4 F3 CRIU/VM memory, #13 macOS sandbox (no Apple hardware).
+
+## Round 8: quorum gating inside the daemon request path (#1) and formal blocker evidence (#3/#4/#13)
+
+- **Daemon quorum gate**: when <root>/quorum.json exists, the Blood daemon writes every successful mutation to 
+epl.log and waits for the external Raft gateway to acknowledge the log offset in <root>/raft.ack (timeout HEMERA_QUORUM_TIMEOUT_MS, default 1500 ms). Without majority ack the RPC returns E_QUORUM. Verified end to end by xperiments/test_daemon_quorum_gate.py: **6/6** (mutation succeeds with Raft quorum, second mutation committed, leader failover and new leader commits, quorum loss returns E_QUORUM).
+- **Request log integration**: xperiments/test_raft_daemon_log.py **7/7** (real daemon 
+epl.log committed through 3 node Raft quorum, followers catch up, failover term increases, no quorum blocks commits).
+- **Formal environment blockers** for #3 microVM, #4 CRIU/F3 and #13 macOS are documented with commands and outputs in docs/16-environment-blockers.md. All non blocked audit items are implemented and verified.
