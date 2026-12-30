@@ -147,3 +147,11 @@ Evidence (python3 experiments/test_raft.py): **11/11 checks**
 - With only one node alive, writes fail: no quorum.
 
 This is the reference protocol layer for hemera/src/raft.blood; wiring it into the Blood daemon request log remains the integration step. Remaining open audit items: #6 concurrent fair scheduler in the Blood daemon (experiments/design pending), and the environment blocked items #3 microVM, #4 F3 CRIU/root/VM, #13 macOS sandbox.
+
+## Round 6 additions: fair concurrent worker pool prototype (#6)
+
+- Internal entry point hemera __worker <root> <actor> runs one actor directly against the durable store.
+- scripts/parallel_scheduler.py <root> [--workers N] discovers pending actors, orders them round robin across tenant prefixes (fairness), and runs a bounded worker pool with per actor backpressure limits.
+- Verified by scripts/test_parallel.sh: 8 actors with a 0.4 s sleep adapter and --workers 4 finish in 1068 ms (sequential would be >= 3200 ms), processed 8/8, errors 0.
+- Honest note: the concurrent scheduler currently lives in the Python worker pool prototype using the Blood __worker entry point; moving the same pool loop into the daemon accept loop in Blood is still pending, and daemon 
+un-all remains sequential for safety.

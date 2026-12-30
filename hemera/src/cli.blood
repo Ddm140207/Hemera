@@ -196,6 +196,21 @@ pub fn cli_main(root_explicit: str, want_json: bool, rest: Vec<str>) -> u8 needs
         let _ = try { std.sys.Stdio.write_out(usage())?; false } catch { _ => true }
         return 0u8
     }
+    if cmd == "__worker" {
+        let wroot = if rest.len() > 1u64 { rest[1].clone() } else { root.clone() }
+        let wname = if rest.len() > 2u64 { rest[2].clone() } else { "".clone() }
+        if !valid_name(wname) {
+            std.sys.Stdio.eprintln("error: invalid worker actor name")
+            return 2u8
+        }
+        let res = run_actor(wroot, wname) catch { _ => {
+            std.sys.Stdio.eprintln("worker error")
+            return 1u8
+        } }
+        let out_text = "${std.json.encode(res)}\n"
+        let _ = try { std.sys.Stdio.write_out(out_text)?; false } catch { _ => true }
+        return 0u8
+    }
     if cmd == "__adapter" {
         let kind = if rest.len() > 1u64 { rest[1].clone() } else { "notes".clone() }
         return adapter_serve(kind)
